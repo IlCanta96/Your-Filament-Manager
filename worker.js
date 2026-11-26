@@ -643,15 +643,53 @@ function ensureFourCanvasSlotsExist(state) {
   }
 }
 
-function getLiveSnapshotForTask(state, filename, baseFilename, ev) {
+function getLiveSnapshotForTask(state, filename, baseFilename, ev = null) {
   const snaps = state.liveSnapshotsByFile || {};
-  return (
+  const cand = (
     snaps[filename] ||
     snaps[baseFilename] ||
     snaps[normalizeFileKey(baseFilename)] ||
     (ev?.file_create_time ? snaps["ctime:" + ev.file_create_time] : null) ||
     null
   );
+  if (!cand) return null;
+  if (ev && (ev.begin_time || ev.end_time)) {
+    const snapLastMs = Number(cand.lastPrintingAt || cand.updatedAt || cand.sessionId || 0);
+    const beginMs = Number(ev.begin_time || 0) * 1000;
+    const endMs = Number(ev.end_time || 0) * 1000;
+    if (snapLastMs > 0) {
+      if (beginMs > 0 && snapLastMs < beginMs - 60000) return null;
+      if (endMs > 0 && snapLastMs > endMs + 3600 * 1000) return null;
+      if (!beginMs && endMs > 0 && snapLastMs < endMs - 6 * 3600 * 1000) return null;
+    }
+  }
+  return cand;
+}
+
+function finalizeMatchingSnapshotsForTask(state, filename, baseFilename, ev = null) {
+  const snaps = state.liveSnapshotsByFile || {};
+  const keys = [
+    filename,
+    baseFilename,
+    normalizeFileKey(baseFilename),
+    ev?.file_create_time ? "ctime:" + ev.file_create_time : ""
+  ].filter(Boolean);
+  const beginMs = Number(ev?.begin_time || 0) * 1000;
+  const endMs = Number(ev?.end_time || 0) * 1000;
+  let updated = false;
+  for (const k of keys) {
+    const s = snaps[k];
+    if (!s || s.finalized) continue;
+    const snapLastMs = Number(s.lastPrintingAt || s.updatedAt || s.sessionId || 0);
+    if (snapLastMs > 0 && (beginMs > 0 || endMs > 0)) {
+      if (beginMs > 0 && snapLastMs < beginMs - 60000) continue;
+      if (endMs > 0 && snapLastMs > endMs + 3600 * 1000) continue;
+      if (!beginMs && endMs > 0 && snapLastMs < endMs - 6 * 3600 * 1000) continue;
+    }
+    s.finalized = true;
+    updated = true;
+  }
+  return updated;
 }
 
 function findCachedFileMeta(state, filename, baseFilename, ev) {
@@ -834,10 +872,6 @@ async function recoverMissingPrintsFromSnapshots(state, opts = {}) {
       continue;
     }
 
-    if (g.progress < 2 && g.currentLayer < 2 && g.printDuration < 90) {
-      continue;
-    }
-
     const isSameActivePrint = activePrintInfo.isActivelyPrinting && (
       (activePrintInfo.baseFilename && normalizeFileKey(activePrintInfo.baseFilename) === g.fileKey) ||
       (g.fileCreateTimeSec && activePrintInfo.fileCreateTime === g.fileCreateTimeSec)
@@ -847,6 +881,12 @@ async function recoverMissingPrintsFromSnapshots(state, opts = {}) {
     const elapsedSinceActive = nowMs - g.lastActiveMs;
     const supersededByNewerActivity = Boolean(activePrintInfo.isActivelyPrinting) || maxPrintTs > g.lastActiveMs;
     if (!supersededByNewerActivity && elapsedSinceActive < 60000) {
+      continue;
+    }
+
+    // Cancelled immediately or during pre-heating / homing / bed-leveling / first purge before real extrusion
+    if (!g.reachedComplete && g.currentLayer < 2 && g.progress < 2) {
+      if (markSnapshotsFinalized(snaps, g.keys)) snapshotsUpdated = true;
       continue;
     }
 
@@ -934,10 +974,11 @@ async function recoverMissingPrintsFromSnapshots(state, opts = {}) {
         progressPct = Math.round(g.progress);
       } else if (g.totalLayer > 0 && g.currentLayer > 0) {
         progressPct = Math.max(1, Math.min(99, Math.round((g.currentLayer / g.totalLayer) * 100)));
-      } else if (estPrintSec > 0 && g.printDuration > 0) {
-        progressPct = Math.max(1, Math.min(99, Math.round((g.printDuration / estPrintSec) * 100)));
+      } else if (estPrintSec > 0 && g.printDuration > 240) {
+        progressPct = Math.max(1, Math.min(99, Math.round(((g.printDuration - 240) / estPrintSec) * 100)));
       } else {
-        progressPct = 50;
+        if (markSnapshotsFinalized(snaps, g.keys)) snapshotsUpdated = true;
+        continue;
       }
     }
 
@@ -1389,6 +1430,21 @@ async function syncAccountWithElegooCloud(env, accountKey) {
     const endTimeSec = Number(ev.end_time || 0);
     const durationSec = endTimeSec > beginTimeSec ? (endTimeSec - beginTimeSec) : 0;
 
+    const snapshot = getLiveSnapshotForTask(state, filename, baseFilename, ev);
+
+    // Ignore prints cancelled immediately or during pre-heating / bed-leveling / purge before extrusion started
+    if (taskStatus !== 1) {
+      const cancelledPreExtrusion =
+        (snapshot && !snapshot.reachedComplete && Number(snapshot.currentLayer || 0) < 2 && Number(snapshot.progress || 0) < 2) ||
+        (!snapshot && durationSec <= 240);
+      if (cancelledPreExtrusion) {
+        if (finalizeMatchingSnapshotsForTask(state, filename, baseFilename, ev)) {
+          changed = true;
+        }
+        continue;
+      }
+    }
+
     let fileMeta = findCachedFileMeta(state, filename, baseFilename, ev);
 
     if (!fileMeta) {
@@ -1427,7 +1483,6 @@ async function syncAccountWithElegooCloud(env, accountKey) {
       }
     }
 
-    const snapshot = getLiveSnapshotForTask(state, filename, baseFilename, ev);
     let isEstimatedFromTime = false;
     let totalFilamentUsedGrams = Number(fileMeta?.totalFilamentUsed ?? ev?.totalFilamentUsed ?? 0);
     if (totalFilamentUsedGrams <= 0) {
@@ -1463,12 +1518,19 @@ async function syncAccountWithElegooCloud(env, accountKey) {
         progressPct = Math.round(snapshot.progress);
       } else if (snapshot && snapshot.totalLayer > 0 && snapshot.currentLayer > 0) {
         progressPct = Math.max(1, Math.min(99, Math.round((snapshot.currentLayer / snapshot.totalLayer) * 100)));
-      } else if (estimatedPrintTimeSec > 0 && durationSec > 0) {
-        const netExtrusionSec = Math.max(30, durationSec - 240);
+      } else if (estimatedPrintTimeSec > 0 && durationSec > 240) {
+        const netExtrusionSec = durationSec - 240;
         progressPct = Math.max(1, Math.min(99, Math.round((netExtrusionSec / estimatedPrintTimeSec) * 100)));
       } else {
-        progressPct = 50;
+        if (finalizeMatchingSnapshotsForTask(state, filename, baseFilename, ev)) {
+          changed = true;
+        }
+        continue;
       }
+    }
+
+    if (finalizeMatchingSnapshotsForTask(state, filename, baseFilename, ev)) {
+      changed = true;
     }
 
     const actualGrams = round1((totalFilamentUsedGrams * progressPct) / 100);
