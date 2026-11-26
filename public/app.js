@@ -795,6 +795,57 @@ function isAnyModalOpen() {
          (mQr && !mQr.classList.contains("hidden"));
 }
 
+function mergePrintStates(primaryData, secondaryData) {
+  if (!secondaryData || secondaryData.empty) return primaryData;
+  const merged = primaryData;
+  merged.fileMetaCache = { ...(secondaryData.fileMetaCache || {}), ...(merged.fileMetaCache || {}) };
+
+  const mergedSnaps = { ...(secondaryData.liveSnapshotsByFile || {}) };
+  for (const [k, v] of Object.entries(merged.liveSnapshotsByFile || {})) {
+    const prev = mergedSnaps[k];
+    if (!prev || Number(v?.updatedAt || 0) >= Number(prev?.updatedAt || 0)) {
+      mergedSnaps[k] = prev?.finalized && v && !v.sessionId ? { ...v, finalized: true } : v;
+    }
+  }
+  merged.liveSnapshotsByFile = mergedSnaps;
+
+  const deletedSet = new Set([
+    ...((secondaryData.manuallyDeletedTaskIds || []).map(String)),
+    ...((merged.manuallyDeletedTaskIds || []).map(String))
+  ]);
+  merged.manuallyDeletedTaskIds = Array.from(deletedSet);
+
+  const ignoredSet = new Set([
+    ...((secondaryData.ignoredCloudTaskIds || []).map(String)),
+    ...((merged.ignoredCloudTaskIds || []).map(String))
+  ]);
+  merged.ignoredCloudTaskIds = Array.from(ignoredSet);
+
+  if (Array.isArray(secondaryData.prints) && Array.isArray(merged.prints)) {
+    const hasPrintMatch = (list, sp) => list.some(p =>
+      p.id === sp.id ||
+      (sp.cloudTaskId && (p.cloudTaskId === sp.cloudTaskId || p.snapshotTaskId === sp.cloudTaskId)) ||
+      (sp.snapshotTaskId && (p.cloudTaskId === sp.snapshotTaskId || p.snapshotTaskId === sp.snapshotTaskId))
+    );
+    for (const sp of secondaryData.prints) {
+      if (!sp) continue;
+      if (sp.cloudTaskId && deletedSet.has(String(sp.cloudTaskId))) continue;
+      if (sp.snapshotTaskId && deletedSet.has(String(sp.snapshotTaskId))) continue;
+      if (!hasPrintMatch(merged.prints, sp)) {
+        merged.prints.push(sp);
+        if (sp.gramsDeducted && Number(sp.actualGrams || 0) > 0 && Array.isArray(merged.spools)) {
+          const target = merged.spools.find(s => s.id === sp.spoolId);
+          if (target && Number(sp.timestamp || 0) >= Number(target.userEditedAt || 0)) {
+            target.remainingWeight = Math.max(0, round1(Number(target.remainingWeight || 0) - Number(sp.actualGrams)));
+          }
+        }
+      }
+    }
+    merged.prints.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+  }
+  return merged;
+}
+
 function applyLoadedDbData(data) {
   if (!data || data.empty) return;
   if (Array.isArray(data.spools) && data.spools.length > 0) state.spools = data.spools;
@@ -889,7 +940,10 @@ async function loadPersistentState() {
 
           if (remoteData && !remoteData.empty && remoteUpdated > localUpdated) {
             const preservedAuth = state.auth && state.auth.token ? { ...state.auth } : null;
-            applyLoadedDbData(remoteData);
+            const mergedRemote = localData && !localData.empty
+              ? mergePrintStates(structuredClone(remoteData), localData)
+              : remoteData;
+            applyLoadedDbData(mergedRemote);
             if (preservedAuth) {
               state.auth = preservedAuth;
               saveBrowserSession(state.auth);
@@ -900,6 +954,10 @@ async function loadPersistentState() {
             (!remoteData || remoteData.empty || localUpdated > remoteUpdated) &&
             (state.spools.length > 0 || state.prints.length > 0)
           ) {
+            if (remoteData && !remoteData.empty) {
+              const mergedLocal = mergePrintStates(structuredClone(buildPersistentPayload(localUpdated)), remoteData);
+              applyLoadedDbData(mergedLocal);
+            }
             const pushTs = localUpdated || Date.now();
             postDbPayload(
               `${remoteBase}/api/data?account=${encodeURIComponent(accountKey)}`,
@@ -1113,6 +1171,53 @@ function ensureFourCanvasSlotsExist() {
  * the previous spool is automatically moved to Archivio Bobine (slot = 0) keeping its remaining grams,
  * and the new spool (or a matching spool from Archivio) is mounted in the Canvas slot.
  */
+const TERMINAL_PRINT_STATES = new Set([
+  "complete", "completed", "finish", "finished", "idle", "standby",
+  "stop", "stopped", "cancel", "cancelled", "error", "failed"
+]);
+const ACTIVE_PRINT_STATES = new Set([
+  "printing", "prepare", "heating", "homing", "leveling", "pause", "paused", "resuming"
+]);
+
+function recordSnapshotEntry(snaps, key, prevSnap, params) {
+  const { isActivelyPrinting, isTerminalState, isReachedComplete, prog, currentLayer, totalLayer, printDuration, activeSlot, filename, now } = params;
+  if (isActivelyPrinting) {
+    const startedNewSession = Boolean(
+      prevSnap && (
+        prevSnap.finalized ||
+        (Number(prevSnap.printDuration || 0) > 60 && printDuration < Number(prevSnap.printDuration || 0) - 30) ||
+        (currentLayer > 0 && Number(prevSnap.currentLayer || 0) > 0 && currentLayer < Number(prevSnap.currentLayer) - 1)
+      )
+    );
+    const basePrev = startedNewSession ? {} : (prevSnap || {});
+    snaps[key] = {
+      sessionId: basePrev.sessionId || basePrev.startedAt || basePrev.updatedAt || now,
+      filename: filename || basePrev.filename || undefined,
+      progress: prog > 0 && prog <= 100 ? Math.max(prog, Number(basePrev.progress || 0)) : Number(basePrev.progress || 0),
+      currentLayer: Math.max(currentLayer, Number(basePrev.currentLayer || 0)),
+      totalLayer: totalLayer > 0 ? totalLayer : Number(basePrev.totalLayer || 0),
+      printDuration: Math.max(printDuration, Number(basePrev.printDuration || 0)),
+      activeSlot: activeSlot || basePrev.activeSlot || undefined,
+      reachedComplete: false,
+      finalized: false,
+      lastPrintingAt: now,
+      updatedAt: now
+    };
+  } else if (isTerminalState && prevSnap && !prevSnap.finalized && (Number(prevSnap.progress || 0) >= 2 || Number(prevSnap.currentLayer || 0) >= 2 || Number(prevSnap.printDuration || 0) >= 90 || printDuration > 0)) {
+    snaps[key] = {
+      ...prevSnap,
+      filename: filename || prevSnap.filename || undefined,
+      progress: prog > 0 && prog <= 100 ? Math.max(prog, Number(prevSnap.progress || 0)) : Number(prevSnap.progress || 0),
+      currentLayer: Math.max(currentLayer, Number(prevSnap.currentLayer || 0)),
+      totalLayer: totalLayer > 0 ? totalLayer : Number(prevSnap.totalLayer || 0),
+      printDuration: Math.max(printDuration, Number(prevSnap.printDuration || 0)),
+      activeSlot: activeSlot || prevSnap.activeSlot || undefined,
+      reachedComplete: Boolean(prevSnap.reachedComplete || isReachedComplete),
+      lastPrintingAt: Number(prevSnap.lastPrintingAt || prevSnap.updatedAt || now)
+    };
+  }
+}
+
 function syncCanvasSlotsFromCloudReport(rawReportData) {
   const unpacked = unpackCloudReportData(rawReportData);
   const machineStatus = unpacked.machine_status;
@@ -1130,40 +1235,55 @@ function syncCanvasSlotsFromCloudReport(rawReportData) {
   }
 
   // Track live printing progress and active Canvas slot
+  const fn = String(printStatus?.filename || "").trim();
+  const baseFn = fn ? fn.split("/").pop().split("\\").pop() : "";
   const fileCreateTime = String(printStatus?.file_create_time || "").trim();
+  const rawState = String(printStatus?.state || "").trim().toLowerCase();
+  const machStatus = String(machineStatus?.status ?? "").trim();
+  const prog = Number(machineStatus?.progress ?? printStatus?.progress ?? 0);
+  const currentLayer = Number(printStatus?.current_layer || 0);
+  const totalLayer = Number(printStatus?.total_layer || 0);
   const printDuration = Number(printStatus?.print_duration || 0);
-  if (printStatus && printStatus.filename) {
-    const fn = String(printStatus.filename).trim();
-    const baseFn = fn.split("/").pop().split("\\").pop();
-    if (fn) {
-      const prevSnap = state.liveSnapshotsByFile[fn] || state.liveSnapshotsByFile[normalizeFileKey(baseFn)] || {};
-      const prog = Number(machineStatus?.progress ?? prevSnap.progress ?? 0);
-      const snap = {
-        progress: prog > 0 && prog < 100 ? Math.max(prog, prevSnap.progress || 0) : (prevSnap.progress || 0),
-        currentLayer: Math.max(Number(printStatus.current_layer || 0), prevSnap.currentLayer || 0),
-        totalLayer: Number(printStatus.total_layer || prevSnap.totalLayer || 0),
-        printDuration: Math.max(printDuration, prevSnap.printDuration || 0),
-        activeSlot: activeSlot || prevSnap.activeSlot || undefined,
-        updatedAt: Date.now()
-      };
-      state.liveSnapshotsByFile[fn] = snap;
-      state.liveSnapshotsByFile[normalizeFileKey(baseFn)] = snap;
-      if (fileCreateTime && fileCreateTime !== "0") {
-        state.liveSnapshotsByFile["ctime:" + fileCreateTime] = snap;
-      }
+  const isTerminalState = TERMINAL_PRINT_STATES.has(rawState);
+  const isActivelyPrinting = !isTerminalState && (
+    ACTIVE_PRINT_STATES.has(rawState) ||
+    machStatus === "2" ||
+    (Boolean(fn) && (prog > 0 || printDuration > 0 || currentLayer > 0))
+  );
+  const isReachedComplete = ["complete", "completed", "finish", "finished"].includes(rawState) || prog >= 100;
+  const now = Date.now();
+
+  state._currentActivePrint = {
+    isActivelyPrinting,
+    baseFilename: baseFn,
+    fileCreateTime: fileCreateTime && fileCreateTime !== "0" ? fileCreateTime : ""
+  };
+
+  if (fn) {
+    const prevSnap = state.liveSnapshotsByFile[fn] || state.liveSnapshotsByFile[normalizeFileKey(baseFn)] || null;
+    const snapParams = { isActivelyPrinting, isTerminalState, isReachedComplete, prog, currentLayer, totalLayer, printDuration, activeSlot, filename: baseFn, now };
+    recordSnapshotEntry(state.liveSnapshotsByFile, fn, prevSnap, snapParams);
+    recordSnapshotEntry(state.liveSnapshotsByFile, normalizeFileKey(baseFn), state.liveSnapshotsByFile[normalizeFileKey(baseFn)] || prevSnap, snapParams);
+    if (fileCreateTime && fileCreateTime !== "0") {
+      recordSnapshotEntry(state.liveSnapshotsByFile, "ctime:" + fileCreateTime, state.liveSnapshotsByFile["ctime:" + fileCreateTime] || prevSnap, snapParams);
     }
-  } else if (fileCreateTime && fileCreateTime !== "0" && (printDuration > 0 || activeSlot)) {
+  } else if (fileCreateTime && fileCreateTime !== "0" && (isActivelyPrinting || isTerminalState)) {
     const ckey = "ctime:" + fileCreateTime;
-    const prevSnap = state.liveSnapshotsByFile[ckey] || {};
-    const prog = Number(machineStatus?.progress ?? prevSnap.progress ?? 0);
-    state.liveSnapshotsByFile[ckey] = {
-      progress: prog > 0 && prog < 100 ? Math.max(prog, prevSnap.progress || 0) : (prevSnap.progress || 0),
-      currentLayer: Math.max(Number(printStatus?.current_layer || 0), prevSnap.currentLayer || 0),
-      totalLayer: Number(printStatus?.total_layer || prevSnap.totalLayer || 0),
-      printDuration: Math.max(printDuration, prevSnap.printDuration || 0),
-      activeSlot: activeSlot || prevSnap.activeSlot || undefined,
-      updatedAt: Date.now()
-    };
+    const prevSnap = state.liveSnapshotsByFile[ckey] || null;
+    const cachedMeta = findCachedFileMeta("", "", { file_create_time: fileCreateTime });
+    const resolvedFn = prevSnap?.filename || cachedMeta?.filename || "";
+    recordSnapshotEntry(state.liveSnapshotsByFile, ckey, prevSnap, {
+      isActivelyPrinting,
+      isTerminalState,
+      isReachedComplete,
+      prog,
+      currentLayer,
+      totalLayer,
+      printDuration,
+      activeSlot,
+      filename: resolvedFn,
+      now
+    });
   }
 
   ensureFourCanvasSlotsExist();
@@ -1375,6 +1495,14 @@ function parseLayerHeightFromFilename(filename) {
   return lh > 0 && lh <= 1.0 ? lh : 0.2;
 }
 
+function estimateFilamentGramsFromDuration(durSec, filename) {
+  const sec = Number(durSec || 0);
+  if (sec <= 0) return 0;
+  const layerHeight = parseLayerHeightFromFilename(filename);
+  const layerScale = Math.max(0.3, Math.min(1.5, layerHeight / 0.2));
+  return Math.max(0.5, round1(sec * 0.012667 * layerScale));
+}
+
 function resolveSlotForPrint(fileMeta, filename, ev = null) {
   const baseFilename = String(filename || "").split("/").pop().split("\\").pop();
   const snap = getLiveSnapshotForTask(filename, baseFilename, ev);
@@ -1446,8 +1574,9 @@ function reconcileExistingPrintsAndSpools() {
 
     if (Number(p.actualGrams || 0) <= 0) {
       let recoveredGrams = 0;
-      if (fileMeta && Number(fileMeta.totalFilamentUsedGrams || 0) > 0) {
-        recoveredGrams = round1(Number(fileMeta.totalFilamentUsedGrams));
+      const metaGrams = Number(fileMeta?.totalFilamentUsed ?? fileMeta?.totalFilamentUsedGrams ?? 0);
+      if (metaGrams > 0) {
+        recoveredGrams = round1(metaGrams);
       } else {
         const durSec = parseSlicerTimeSecFromFilename(p.filename) || Number(p.duration || 0);
         if (durSec > 0) {
@@ -1483,6 +1612,217 @@ function reconcileExistingPrintsAndSpools() {
   }
 
   return changed;
+}
+
+function markSnapshotsFinalized(snaps, keys) {
+  let updated = false;
+  for (const k of keys) {
+    if (snaps[k] && !snaps[k].finalized) {
+      snaps[k].finalized = true;
+      updated = true;
+    }
+  }
+  return updated;
+}
+
+async function recoverMissingPrintsFromSnapshots(sn, nowMs = Date.now()) {
+  const snaps = state.liveSnapshotsByFile || {};
+  const cache = state.fileMetaCache || {};
+  const manualDeleted = new Set((state.manuallyDeletedTaskIds || []).map(String));
+  const ignoredSet = new Set((state.ignoredCloudTaskIds || []).map(String));
+  const activeInfo = state._currentActivePrint || {};
+  const maxPrintTs = Math.max(0, ...(state.prints || []).map(p => Number(p?.timestamp || 0)));
+
+  const groups = new Map();
+  for (const [snapKey, snap] of Object.entries(snaps)) {
+    if (!snap || typeof snap !== "object") continue;
+
+    let resolvedFn = snap.filename || "";
+    let ctimeSec = "";
+    if (snapKey.startsWith("ctime:")) {
+      ctimeSec = snapKey.slice(6);
+      const cm = cache[snapKey] || cache[snapKey + "000"];
+      if (cm && cm.filename) resolvedFn = cm.filename;
+    } else if (!resolvedFn) {
+      resolvedFn = snapKey;
+    }
+    if (!resolvedFn) continue;
+
+    const baseFilename = String(resolvedFn).split("/").pop().split("\\").pop();
+    const fileKey = normalizeFileKey(baseFilename);
+    if (!fileKey) continue;
+
+    const fileMeta = findCachedFileMeta(resolvedFn, baseFilename, ctimeSec ? { file_create_time: ctimeSec } : null);
+    if (!ctimeSec && fileMeta?.createTime) {
+      ctimeSec = String(Math.floor(Number(fileMeta.createTime) / 1000));
+    }
+
+    const sessionTag = snap.sessionId ? String(snap.sessionId) : "legacy";
+    const groupKey = `${fileKey}::${sessionTag}`;
+    let g = groups.get(groupKey);
+    if (!g) {
+      g = {
+        fileKey,
+        baseFilename,
+        resolvedFn,
+        fileCreateTimeSec: ctimeSec,
+        fileMeta,
+        keys: [],
+        sessionId: Number(snap.sessionId || 0),
+        progress: 0,
+        currentLayer: 0,
+        totalLayer: 0,
+        printDuration: 0,
+        activeSlot: null,
+        lastActiveMs: 0,
+        reachedComplete: false,
+        finalized: false
+      };
+      groups.set(groupKey, g);
+    }
+
+    g.keys.push(snapKey);
+    if (!g.fileCreateTimeSec && ctimeSec) g.fileCreateTimeSec = ctimeSec;
+    if (!g.fileMeta && fileMeta) g.fileMeta = fileMeta;
+    g.progress = Math.max(g.progress, Number(snap.progress || 0));
+    g.currentLayer = Math.max(g.currentLayer, Number(snap.currentLayer || 0));
+    g.totalLayer = Math.max(g.totalLayer, Number(snap.totalLayer || 0));
+    g.printDuration = Math.max(g.printDuration, Number(snap.printDuration || 0));
+    if (!g.activeSlot && snap.activeSlot >= 1 && snap.activeSlot <= 4) g.activeSlot = Number(snap.activeSlot);
+    g.lastActiveMs = Math.max(g.lastActiveMs, Number(snap.lastPrintingAt || snap.updatedAt || 0));
+    if (snap.reachedComplete) g.reachedComplete = true;
+    if (snap.finalized) g.finalized = true;
+  }
+
+  let recoveredCount = 0;
+  let snapshotsUpdated = false;
+
+  for (const g of groups.values()) {
+    if (g.finalized) {
+      if (markSnapshotsFinalized(snaps, g.keys)) snapshotsUpdated = true;
+      continue;
+    }
+
+    if (g.progress < 2 && g.currentLayer < 2 && g.printDuration < 90) {
+      continue;
+    }
+
+    const isSameActivePrint = activeInfo.isActivelyPrinting && (
+      (activeInfo.baseFilename && normalizeFileKey(activeInfo.baseFilename) === g.fileKey) ||
+      (g.fileCreateTimeSec && activeInfo.fileCreateTime === g.fileCreateTimeSec)
+    );
+    if (isSameActivePrint) continue;
+
+    const elapsedSinceActive = nowMs - g.lastActiveMs;
+    const supersededByNewerActivity = Boolean(activeInfo.isActivelyPrinting) || maxPrintTs > g.lastActiveMs;
+    if (!supersededByNewerActivity && elapsedSinceActive < 60000) {
+      continue;
+    }
+
+    const sessionStamp = g.sessionId || g.fileCreateTimeSec || Math.floor((g.lastActiveMs || nowMs) / 1000);
+    const syntheticTaskId = `snap:${g.fileKey}:${sessionStamp}`;
+
+    if (manualDeleted.has(syntheticTaskId) || ignoredSet.has(syntheticTaskId)) {
+      if (markSnapshotsFinalized(snaps, g.keys)) snapshotsUpdated = true;
+      continue;
+    }
+
+    const alreadyRecorded = (state.prints || []).some(p => {
+      if (!p) return false;
+      if (p.cloudTaskId === syntheticTaskId || p.snapshotTaskId === syntheticTaskId) return true;
+      if (normalizeFileKey(p.filename) !== g.fileKey) return false;
+      if (!g.sessionId) return true;
+      const pTs = Number(p.timestamp || 0);
+      return pTs >= g.sessionId - 15000 && Math.abs(pTs - g.lastActiveMs) <= 2 * 3600 * 1000;
+    });
+
+    if (alreadyRecorded) {
+      if (markSnapshotsFinalized(snaps, g.keys)) snapshotsUpdated = true;
+      continue;
+    }
+
+    let fileMeta = g.fileMeta;
+    if (!fileMeta && sn && typeof cloudProxyRequest === "function") {
+      try {
+        const singleFileResp = await cloudProxyRequest(
+          `/api/v1/device-management-server/local-file/filename?serialNo=${encodeURIComponent(sn)}&filename=${encodeURIComponent(g.baseFilename)}`,
+          "GET"
+        );
+        if (singleFileResp && singleFileResp.data && singleFileResp.data.filename) {
+          cachePrinterFileMeta(singleFileResp.data);
+          fileMeta = findCachedFileMeta(g.resolvedFn, g.baseFilename, null);
+          snapshotsUpdated = true;
+        }
+      } catch {}
+    }
+
+    let isEstimatedFromTime = false;
+    let totalFilamentUsedGrams = Number(fileMeta?.totalFilamentUsed ?? fileMeta?.totalFilamentUsedGrams ?? 0);
+    if (totalFilamentUsedGrams <= 0) {
+      const lenMm = Number(fileMeta?.totalFilamentUsedLength ?? 0);
+      if (lenMm > 0) totalFilamentUsedGrams = round1((lenMm / 1000) * 2.98);
+    }
+    if (totalFilamentUsedGrams <= 0) {
+      const slicerSec = parseSlicerTimeSecFromFilename(g.baseFilename);
+      const estSec = slicerSec || g.printDuration;
+      if (estSec > 0) {
+        totalFilamentUsedGrams = estimateFilamentGramsFromDuration(estSec, g.baseFilename);
+        isEstimatedFromTime = true;
+      }
+    }
+    if (totalFilamentUsedGrams <= 0) continue;
+
+    const estPrintSec = Number(fileMeta?.printTime || parseSlicerTimeSecFromFilename(g.baseFilename) || 0);
+    const isComplete = g.reachedComplete ||
+      g.progress >= 95 ||
+      (g.totalLayer > 0 && g.currentLayer >= g.totalLayer - 1) ||
+      (estPrintSec > 0 && g.printDuration >= estPrintSec * 0.92);
+
+    const taskStatus = isComplete ? 1 : 3;
+    let progressPct = 100;
+    if (!isComplete) {
+      if (g.progress > 0 && g.progress < 100) {
+        progressPct = Math.round(g.progress);
+      } else if (g.totalLayer > 0 && g.currentLayer > 0) {
+        progressPct = Math.max(1, Math.min(99, Math.round((g.currentLayer / g.totalLayer) * 100)));
+      } else if (estPrintSec > 0 && g.printDuration > 0) {
+        progressPct = Math.max(1, Math.min(99, Math.round((g.printDuration / estPrintSec) * 100)));
+      } else {
+        progressPct = 50;
+      }
+    }
+
+    const actualGrams = round1((totalFilamentUsedGrams * progressPct) / 100);
+    const evHint = g.fileCreateTimeSec ? { file_create_time: g.fileCreateTimeSec } : null;
+    const slotUsed = resolveSlotForPrint(fileMeta, g.baseFilename, evHint) || g.activeSlot || 1;
+    const targetSpool = state.spools.find(s => Number(s.slot) === Number(slotUsed)) || state.spools[0];
+    const spoolId = targetSpool ? targetSpool.id : "";
+
+    if (targetSpool && actualGrams > 0) {
+      targetSpool.remainingWeight = Math.max(0, round1(Number(targetSpool.remainingWeight || 0) - actualGrams));
+    }
+
+    state.prints.unshift({
+      id: "print-" + nowMs + "-" + Math.random().toString(36).slice(2, 6),
+      cloudTaskId: syntheticTaskId,
+      snapshotTaskId: syntheticTaskId,
+      filename: g.baseFilename,
+      status: taskStatus,
+      spoolId,
+      totalEstimatedGrams: round1(totalFilamentUsedGrams),
+      progressPct,
+      actualGrams,
+      gramsDeducted: true,
+      estimatedFromTime: isEstimatedFromTime,
+      timestamp: g.lastActiveMs || nowMs
+    });
+
+    markSnapshotsFinalized(snaps, g.keys);
+    recoveredCount++;
+    snapshotsUpdated = true;
+  }
+
+  return { recoveredCount, snapshotsUpdated };
 }
 
 async function syncWithElegooCloud(showFeedback = false) {
@@ -1683,26 +2023,48 @@ async function syncWithElegooCloud(showFeedback = false) {
       const targetSpool = state.spools.find(s => Number(s.slot) === Number(slotUsed)) || state.spools[0];
       const spoolId = targetSpool ? targetSpool.id : "";
 
-      if (targetSpool && actualGrams > 0) {
-        targetSpool.remainingWeight = Math.max(0, round1(Number(targetSpool.remainingWeight || 0) - actualGrams));
-      }
-
       const printTimestamp = endTimeSec > 0 ? endTimeSec * 1000 : Date.now();
-      state.prints.unshift({
-        id: "print-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6),
-        cloudTaskId: cloudId,
-        filename: baseFilename,
-        status: taskStatus,
-        spoolId,
-        totalEstimatedGrams: round1(totalFilamentUsedGrams),
-        progressPct,
-        actualGrams,
-        gramsDeducted: true,
-        estimatedFromTime: isEstimatedFromTime,
-        timestamp: printTimestamp
-      });
+      const fileKey = normalizeFileKey(baseFilename);
+      const existingSnapPrint = state.prints.find(p =>
+        String(p.cloudTaskId || "").startsWith("snap:") &&
+        normalizeFileKey(p.filename) === fileKey &&
+        Math.abs(Number(p.timestamp || 0) - printTimestamp) <= 2 * 3600 * 1000
+      );
 
-      newPrintsProcessed++;
+      if (existingSnapPrint) {
+        existingSnapPrint.snapshotTaskId = existingSnapPrint.snapshotTaskId || existingSnapPrint.cloudTaskId;
+        existingSnapPrint.cloudTaskId = cloudId;
+        existingSnapPrint.timestamp = printTimestamp;
+        anyCloudStateChanged = true;
+      } else {
+        if (targetSpool && actualGrams > 0) {
+          targetSpool.remainingWeight = Math.max(0, round1(Number(targetSpool.remainingWeight || 0) - actualGrams));
+        }
+
+        state.prints.unshift({
+          id: "print-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6),
+          cloudTaskId: cloudId,
+          filename: baseFilename,
+          status: taskStatus,
+          spoolId,
+          totalEstimatedGrams: round1(totalFilamentUsedGrams),
+          progressPct,
+          actualGrams,
+          gramsDeducted: true,
+          estimatedFromTime: isEstimatedFromTime,
+          timestamp: printTimestamp
+        });
+
+        newPrintsProcessed++;
+      }
+    }
+
+    const { recoveredCount, snapshotsUpdated } = await recoverMissingPrintsFromSnapshots(sn);
+    if (recoveredCount > 0) {
+      newPrintsProcessed += recoveredCount;
+      anyCloudStateChanged = true;
+    } else if (snapshotsUpdated) {
+      anyCloudStateChanged = true;
     }
 
     state.prints.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
@@ -2096,13 +2458,14 @@ window.deletePrintRecord = async function (printId) {
   }
 
   if (p.cloudTaskId && !String(p.cloudTaskId).startsWith("manual-")) {
-    const cid = String(p.cloudTaskId);
-    if (!state.ignoredCloudTaskIds.includes(cid)) {
-      state.ignoredCloudTaskIds.push(cid);
-    }
     state.manuallyDeletedTaskIds = state.manuallyDeletedTaskIds || [];
-    if (!state.manuallyDeletedTaskIds.includes(cid)) {
-      state.manuallyDeletedTaskIds.push(cid);
+    for (const idToIgnore of [p.cloudTaskId, p.snapshotTaskId].filter(Boolean).map(String)) {
+      if (!state.ignoredCloudTaskIds.includes(idToIgnore)) {
+        state.ignoredCloudTaskIds.push(idToIgnore);
+      }
+      if (!state.manuallyDeletedTaskIds.includes(idToIgnore)) {
+        state.manuallyDeletedTaskIds.push(idToIgnore);
+      }
     }
   }
 
