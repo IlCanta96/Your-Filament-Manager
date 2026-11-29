@@ -2422,7 +2422,7 @@ function createStylizedSpoolSvg(colorHex, percentage, size = 176) {
   const dashOffset = circumference - (circumference * pct) / 100;
   const ringColor = pct > 35 ? "#00d2ff" : pct > 15 ? "#f59e0b" : "#f43f5e";
 
-  const fontSize = size < 100 ? 22 : 19;
+  const fontSize = size < 110 ? 17 : 19;
 
   return `
     <svg viewBox="0 0 136 136" class="spool-svg" style="width:${size}px;height:${size}px">
@@ -2435,7 +2435,6 @@ function createStylizedSpoolSvg(colorHex, percentage, size = 176) {
 
       <circle cx="68" cy="68" r="53" fill="#111622" stroke="rgba(255,255,255,0.18)" stroke-width="1.5" />
       <circle cx="68" cy="68" r="${filamentR.toFixed(1)}" fill="${colorHex}" stroke="rgba(255,255,255,0.15)" stroke-width="1" />
-      <circle cx="68" cy="68" r="${Math.max(minR, filamentR * 0.86).toFixed(1)}" fill="none" stroke="rgba(0,0,0,0.22)" stroke-width="1.5" stroke-dasharray="6 4" />
 
       <circle cx="68" cy="68" r="29" fill="#0b0e14" stroke="rgba(255,255,255,0.28)" stroke-width="2" />
 
@@ -2529,7 +2528,7 @@ function renderInventoryGrid() {
       return `
         <div class="inventory-card">
           <div class="inv-card-top">
-            ${createStylizedSpoolSvg(spool.color, pct, 84)}
+            ${createStylizedSpoolSvg(spool.color, pct, 98)}
             <div class="inv-title-block">
               <h4 title="${escapeHtml(spool.name)}">${escapeHtml(spool.name)}</h4>
               <div class="inv-sub-badges">
