@@ -2644,6 +2644,20 @@ function renderHistoryList() {
 // ============================================================================
 // ACTIONS & MODALS
 // ============================================================================
+let spoolModalOrigInitial = 1000;
+let spoolModalOrigRemaining = 1000;
+let spoolModalRemManuallyEdited = false;
+
+function recalcSpoolRemainingForNewBase(origInitial, origRemaining, newInitial) {
+  const oInit = Number(origInitial);
+  const oRem = Number(origRemaining);
+  const nInit = Number(newInitial);
+  if (!Number.isFinite(oInit) || !Number.isFinite(oRem) || !Number.isFinite(nInit)) {
+    return Number.isFinite(oRem) ? Math.max(0, round1(oRem)) : 0;
+  }
+  return Math.max(0, round1(oRem + (nInit - oInit)));
+}
+
 window.openEditSpoolModal = function (spoolId = null) {
   const modal = document.getElementById("modal-spool");
   const title = document.getElementById("modal-spool-title");
@@ -2661,6 +2675,9 @@ window.openEditSpoolModal = function (spoolId = null) {
     document.getElementById("spool-color-hex").value = (spool.color || "#00D2FF").toUpperCase();
     document.getElementById("spool-initial-weight").value = spool.initialWeight;
     document.getElementById("spool-remaining-weight").value = spool.remainingWeight;
+    spoolModalOrigInitial = Number(spool.initialWeight ?? 1000);
+    spoolModalOrigRemaining = Number(spool.remainingWeight ?? spoolModalOrigInitial);
+    spoolModalRemManuallyEdited = false;
   } else {
     title.textContent = t("modalAddSpool");
     document.getElementById("spool-id").value = "";
@@ -2671,6 +2688,9 @@ window.openEditSpoolModal = function (spoolId = null) {
     document.getElementById("spool-color-hex").value = "#00D2FF";
     document.getElementById("spool-initial-weight").value = 1000;
     document.getElementById("spool-remaining-weight").value = 1000;
+    spoolModalOrigInitial = 1000;
+    spoolModalOrigRemaining = 1000;
+    spoolModalRemManuallyEdited = false;
   }
 
   modal.classList.remove("hidden");
@@ -3012,6 +3032,24 @@ function bindEvents() {
     });
   });
 
+  const spoolInitInp = document.getElementById("spool-initial-weight");
+  const spoolRemInp = document.getElementById("spool-remaining-weight");
+
+  spoolInitInp.addEventListener("input", () => {
+    if (spoolModalRemManuallyEdited) return;
+    const newInit = parseFloat(String(spoolInitInp.value).replace(",", "."));
+    if (!Number.isFinite(newInit) || newInit <= 0) return;
+    spoolRemInp.value = recalcSpoolRemainingForNewBase(
+      spoolModalOrigInitial,
+      spoolModalOrigRemaining,
+      newInit
+    );
+  });
+
+  spoolRemInp.addEventListener("input", () => {
+    spoolModalRemManuallyEdited = true;
+  });
+
   document.getElementById("form-spool").addEventListener("submit", async (e) => {
     e.preventDefault();
     const id = document.getElementById("spool-id").value;
@@ -3019,8 +3057,15 @@ function bindEvents() {
     const name = document.getElementById("spool-name").value.trim() || t("spoolDefaultName");
     const material = document.getElementById("spool-material").value;
     const color = document.getElementById("spool-color-picker").value;
-    const initialWeight = Math.max(1, parseFloat(document.getElementById("spool-initial-weight").value) || 1000);
-    const remainingWeight = Math.max(0, parseFloat(document.getElementById("spool-remaining-weight").value) || 0);
+    const initialWeight = Math.max(1, parseFloat(String(document.getElementById("spool-initial-weight").value).replace(",", ".")) || 1000);
+    let remainingWeight = Math.max(0, parseFloat(String(document.getElementById("spool-remaining-weight").value).replace(",", ".")) || 0);
+    if (!spoolModalRemManuallyEdited) {
+      remainingWeight = recalcSpoolRemainingForNewBase(
+        spoolModalOrigInitial,
+        spoolModalOrigRemaining,
+        initialWeight
+      );
+    }
 
     if (id) {
       const existing = state.spools.find(s => s.id === id);
