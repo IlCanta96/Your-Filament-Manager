@@ -57,6 +57,22 @@ const SESSION_STORAGE_KEY = "elegoo_cc2_user_session";
 const MOBILE_APP_URL_STORAGE_KEY = "elegoo_cc2_mobile_app_url";
 const QR_PAIRED_STORAGE_KEY = "elegoo_cc2_qr_paired";
 const LANG_STORAGE_KEY = "elegoo_cc2_lang";
+const UI_THEME_STORAGE_KEY = "elegoo_cc2_ui_theme";
+const DEFAULT_UI_THEME = {
+  accent: "#00D2FF",
+  bgBase: "#0B0E14",
+  bgCard: "#131822"
+};
+const UI_THEME_PRESETS = [
+  { id: "cyan", nameIt: "Elegoo Ciano", nameEn: "Elegoo Cyan", accent: "#00D2FF", bgBase: "#0B0E14", bgCard: "#131822" },
+  { id: "blue", nameIt: "Blu Elettrico", nameEn: "Electric Blue", accent: "#3B82F6", bgBase: "#090E18", bgCard: "#121A2A" },
+  { id: "emerald", nameIt: "Verde Smeraldo", nameEn: "Emerald Green", accent: "#10B981", bgBase: "#08110E", bgCard: "#101D18" },
+  { id: "orange", nameIt: "Arancio Tramonto", nameEn: "Sunset Orange", accent: "#FF7A1A", bgBase: "#120D0A", bgCard: "#1C1511" },
+  { id: "purple", nameIt: "Viola Neon", nameEn: "Neon Purple", accent: "#A855F7", bgBase: "#0E0A14", bgCard: "#181224" },
+  { id: "red", nameIt: "Rosso Racing", nameEn: "Racing Red", accent: "#F43F5E", bgBase: "#130A0E", bgCard: "#1E1218" },
+  { id: "amber", nameIt: "Oro Ambra", nameEn: "Amber Gold", accent: "#F59E0B", bgBase: "#110F09", bgCard: "#1C1810" },
+  { id: "light", nameIt: "Chiaro Pulito", nameEn: "Clean Light", accent: "#0284C7", bgBase: "#F1F5F9", bgCard: "#FFFFFF" }
+];
 let DEFAULT_CLOUD_APP_URL = "";
 
 let lastSlicerStatusData = null;
@@ -173,7 +189,17 @@ const I18N = {
     btnDonateTitle: "Supporta Giulio Cantarelli su Ko-fi",
     btnMakerWorldTitle: "Modelli 3D di Giulio Cantarelli su MakerWorld",
     authorCredit: "Creato da",
-    btnDonateLink: "☕ Supporta su Ko-fi"
+    btnDonateLink: "☕ Supporta su Ko-fi",
+    btnTheme: "Colori UI",
+    btnThemeTitle: "Personalizza Colori UI",
+    modalThemeTitle: "🎨 Personalizza Colori UI",
+    labelThemePresets: "Temi Rapidi",
+    labelThemeAccent: "Colore Principale (Accento)",
+    labelThemeBg: "Sfondo Principale",
+    labelThemeCard: "Sfondo Card e Pannelli",
+    btnThemeReset: "↺ Ripristina Default",
+    btnDone: "Fatto",
+    toastThemeReset: "Colori UI ripristinati ai valori originali."
   },
   en: {
     brandSubtitle: "Canvas & Spools",
@@ -286,7 +312,17 @@ const I18N = {
     btnDonateTitle: "Support Giulio Cantarelli on Ko-fi",
     btnMakerWorldTitle: "Giulio Cantarelli's 3D Models on MakerWorld",
     authorCredit: "Created by",
-    btnDonateLink: "☕ Support on Ko-fi"
+    btnDonateLink: "☕ Support on Ko-fi",
+    btnTheme: "UI Colors",
+    btnThemeTitle: "Customize UI Colors",
+    modalThemeTitle: "🎨 Customize UI Colors",
+    labelThemePresets: "Quick Themes",
+    labelThemeAccent: "Primary Accent Color",
+    labelThemeBg: "Main Background",
+    labelThemeCard: "Card & Panel Background",
+    btnThemeReset: "↺ Reset Defaults",
+    btnDone: "Done",
+    toastThemeReset: "UI colors reset to defaults."
   }
 };
 
@@ -349,9 +385,162 @@ function applyLanguage(lang, persist = true) {
   if (lastSlicerStatusData) {
     updateSlicerStatusUi(lastSlicerStatusData);
   }
+  renderThemePresets();
   if (state.auth && state.auth.loggedIn) {
     renderAll();
   }
+}
+
+function normalizeThemeHex(raw, fallback) {
+  const cleaned = String(raw || "").trim().toUpperCase();
+  const withHash = cleaned.startsWith("#") ? cleaned : `#${cleaned}`;
+  if (/^#[0-9A-F]{6}$/.test(withHash)) return withHash;
+  return fallback;
+}
+
+function hexToRgbTriplet(hex) {
+  const clean = normalizeThemeHex(hex, "#00D2FF").slice(1);
+  return {
+    r: parseInt(clean.slice(0, 2), 16),
+    g: parseInt(clean.slice(2, 4), 16),
+    b: parseInt(clean.slice(4, 6), 16)
+  };
+}
+
+function relativeBrightness(hex) {
+  const { r, g, b } = hexToRgbTriplet(hex);
+  return r * 0.299 + g * 0.587 + b * 0.114;
+}
+
+function shiftHexColor(hex, delta) {
+  const { r, g, b } = hexToRgbTriplet(hex);
+  const clampByte = (v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, "0");
+  return `#${clampByte(r + delta)}${clampByte(g + delta)}${clampByte(b + delta)}`.toUpperCase();
+}
+
+function computeUiThemeVars(rawTheme) {
+  const tObj = rawTheme && typeof rawTheme === "object" ? rawTheme : {};
+  const accent = normalizeThemeHex(tObj.accent, DEFAULT_UI_THEME.accent);
+  const bgBase = normalizeThemeHex(tObj.bgBase, DEFAULT_UI_THEME.bgBase);
+  const bgCard = normalizeThemeHex(tObj.bgCard, DEFAULT_UI_THEME.bgCard);
+  const { r, g, b } = hexToRgbTriplet(accent);
+  const bgRgb = hexToRgbTriplet(bgBase);
+  const isLightBg = relativeBrightness(bgBase) > 155;
+  const isLightAccent = relativeBrightness(accent) > 140;
+
+  return {
+    accent,
+    bgBase,
+    bgCard,
+    accentRgb: `${r}, ${g}, ${b}`,
+    btnPrimaryText: isLightAccent ? "#051018" : "#FFFFFF",
+    bgElevated: isLightBg ? shiftHexColor(bgCard, -8) : shiftHexColor(bgCard, 12),
+    bgInput: isLightBg ? shiftHexColor(bgBase, -6) : shiftHexColor(bgBase, 4),
+    bgTopbar: `rgba(${bgRgb.r}, ${bgRgb.g}, ${bgRgb.b}, 0.9)`,
+    isLightBg,
+    textMain: isLightBg ? "#0F172A" : "#F1F5F9",
+    textSecondary: isLightBg ? "#475569" : "#94A3B8",
+    textMuted: isLightBg ? "#64748B" : "#64748B",
+    borderSubtle: isLightBg ? "rgba(15, 23, 42, 0.12)" : "rgba(255, 255, 255, 0.08)"
+  };
+}
+
+let currentUiTheme = { ...DEFAULT_UI_THEME };
+
+function loadSavedUiTheme() {
+  try {
+    const raw = localStorage.getItem(UI_THEME_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_UI_THEME };
+    const parsed = JSON.parse(raw);
+    return {
+      accent: normalizeThemeHex(parsed.accent, DEFAULT_UI_THEME.accent),
+      bgBase: normalizeThemeHex(parsed.bgBase, DEFAULT_UI_THEME.bgBase),
+      bgCard: normalizeThemeHex(parsed.bgCard, DEFAULT_UI_THEME.bgCard)
+    };
+  } catch {
+    return { ...DEFAULT_UI_THEME };
+  }
+}
+
+function saveUiTheme(theme) {
+  try {
+    localStorage.setItem(UI_THEME_STORAGE_KEY, JSON.stringify(theme));
+  } catch {}
+}
+
+function syncThemeModalInputs(theme) {
+  const fields = [
+    ["accent", "theme-accent-picker", "theme-accent-hex"],
+    ["bgBase", "theme-bg-picker", "theme-bg-hex"],
+    ["bgCard", "theme-card-picker", "theme-card-hex"]
+  ];
+  for (const [key, pickerId, hexId] of fields) {
+    const val = theme[key];
+    const picker = document.getElementById(pickerId);
+    const hexInp = document.getElementById(hexId);
+    if (picker) picker.value = val.toLowerCase();
+    if (hexInp) hexInp.value = val;
+  }
+  if (typeof document !== "undefined") {
+    document.querySelectorAll(".theme-swatch").forEach(sw => {
+      const f = sw.dataset.themeField;
+      const c = normalizeThemeHex(sw.dataset.color, "");
+      sw.classList.toggle("active", Boolean(f && c && theme[f] === c));
+    });
+  }
+  renderThemePresets();
+}
+
+function applyUiTheme(rawTheme, persist = false) {
+  const vars = computeUiThemeVars(rawTheme);
+  currentUiTheme = { accent: vars.accent, bgBase: vars.bgBase, bgCard: vars.bgCard };
+  if (persist) saveUiTheme(currentUiTheme);
+
+  if (typeof document !== "undefined" && document.documentElement) {
+    const rootStyle = document.documentElement.style;
+    rootStyle.setProperty("--cyan", vars.accent);
+    rootStyle.setProperty("--accent-rgb", vars.accentRgb);
+    rootStyle.setProperty("--border-highlight", `rgba(${vars.accentRgb}, 0.35)`);
+    rootStyle.setProperty("--btn-primary-text", vars.btnPrimaryText);
+    rootStyle.setProperty("--bg-base", vars.bgBase);
+    rootStyle.setProperty("--bg-card", vars.bgCard);
+    rootStyle.setProperty("--bg-elevated", vars.bgElevated);
+    rootStyle.setProperty("--bg-input", vars.bgInput);
+    rootStyle.setProperty("--bg-topbar", vars.bgTopbar);
+    rootStyle.setProperty("--text-main", vars.textMain);
+    rootStyle.setProperty("--text-secondary", vars.textSecondary);
+    rootStyle.setProperty("--text-muted", vars.textMuted);
+    rootStyle.setProperty("--border-subtle", vars.borderSubtle);
+
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) metaTheme.setAttribute("content", vars.bgBase);
+  }
+
+  syncThemeModalInputs(currentUiTheme);
+  return vars;
+}
+
+function renderThemePresets() {
+  if (typeof document === "undefined") return;
+  const grid = document.getElementById("theme-presets-grid");
+  if (!grid) return;
+  const isEn = getCurrentLang() === "en";
+  grid.innerHTML = UI_THEME_PRESETS.map(p => {
+    const active =
+      currentUiTheme.accent === p.accent &&
+      currentUiTheme.bgBase === p.bgBase &&
+      currentUiTheme.bgCard === p.bgCard;
+    return `
+      <button type="button" class="theme-preset-btn ${active ? "active" : ""}" data-preset-id="${p.id}">
+        <span class="theme-preset-dots">
+          <span class="theme-preset-dot" style="background:${p.accent}"></span>
+          <span class="theme-preset-dot" style="background:${p.bgBase}"></span>
+          <span class="theme-preset-dot" style="background:${p.bgCard}"></span>
+        </span>
+        <span>${escapeHtml(isEn ? p.nameEn : p.nameIt)}</span>
+      </button>
+    `;
+  }).join("");
 }
 
 function normalizeRemoteBaseUrl(rawUrl) {
@@ -606,6 +795,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   localStorage.removeItem("elegoo_cc2_filament_db");
 
   bindEvents();
+  applyUiTheme(loadSavedUiTheme(), false);
   applyLanguage(getCurrentLang(), false);
 
   const isLocalhost = window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1";
@@ -2414,19 +2604,17 @@ function createStylizedSpoolSvg(colorHex, percentage, size = 176) {
   const pct = Math.max(0, Math.min(100, Number(percentage) || 0));
   const pctText = `${Math.round(pct)}%`;
 
-  const minR = 31;
-  const maxR = 52;
-  const filamentR = minR + ((maxR - minR) * (pct / 100));
+  const filamentR = 52;
 
   const circumference = 376.99;
   const dashOffset = circumference - (circumference * pct) / 100;
-  const ringColor = pct > 35 ? "#00d2ff" : pct > 15 ? "#f59e0b" : "#f43f5e";
+  const ringColor = pct > 35 ? "var(--cyan)" : pct > 15 ? "#f59e0b" : "#f43f5e";
 
   const fontSize = size < 110 ? 17 : 19;
 
   return `
     <svg viewBox="0 0 136 136" class="spool-svg" style="width:${size}px;height:${size}px">
-      <circle cx="68" cy="68" r="60" fill="none" stroke="rgba(255,255,255,0.07)" stroke-width="5" />
+      <circle cx="68" cy="68" r="60" fill="none" stroke="var(--border-subtle)" stroke-width="5" />
       <circle cx="68" cy="68" r="60" fill="none" stroke="${ringColor}" stroke-width="5"
         stroke-linecap="round"
         stroke-dasharray="${circumference}"
@@ -2434,7 +2622,7 @@ function createStylizedSpoolSvg(colorHex, percentage, size = 176) {
         transform="rotate(-90 68 68)" />
 
       <circle cx="68" cy="68" r="53" fill="#111622" stroke="rgba(255,255,255,0.18)" stroke-width="1.5" />
-      <circle cx="68" cy="68" r="${filamentR.toFixed(1)}" fill="${colorHex}" stroke="rgba(255,255,255,0.15)" stroke-width="1" />
+      <circle cx="68" cy="68" r="${filamentR}" fill="${colorHex}" stroke="rgba(255,255,255,0.15)" stroke-width="1" />
 
       <circle cx="68" cy="68" r="29" fill="#0b0e14" stroke="rgba(255,255,255,0.28)" stroke-width="2" />
 
@@ -3275,6 +3463,66 @@ function bindEvents() {
       renderMobileQrModal();
       document.getElementById("modal-mobile-qr").classList.remove("hidden");
       syncMobileCloudNow();
+    });
+  }
+
+  const btnTheme = document.getElementById("btn-theme-settings");
+  if (btnTheme) {
+    btnTheme.addEventListener("click", () => {
+      syncThemeModalInputs(currentUiTheme);
+      document.getElementById("modal-theme").classList.remove("hidden");
+    });
+  }
+
+  const themePresetsGrid = document.getElementById("theme-presets-grid");
+  if (themePresetsGrid) {
+    themePresetsGrid.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-preset-id]");
+      if (!btn) return;
+      const preset = UI_THEME_PRESETS.find(p => p.id === btn.dataset.presetId);
+      if (!preset) return;
+      applyUiTheme({ accent: preset.accent, bgBase: preset.bgBase, bgCard: preset.bgCard }, true);
+    });
+  }
+
+  const themeFieldBindings = [
+    ["accent", "theme-accent-picker", "theme-accent-hex"],
+    ["bgBase", "theme-bg-picker", "theme-bg-hex"],
+    ["bgCard", "theme-card-picker", "theme-card-hex"]
+  ];
+  for (const [fieldKey, pickerId, hexId] of themeFieldBindings) {
+    const picker = document.getElementById(pickerId);
+    const hexInp = document.getElementById(hexId);
+    if (picker) {
+      picker.addEventListener("input", () => {
+        applyUiTheme({ ...currentUiTheme, [fieldKey]: picker.value }, true);
+      });
+    }
+    if (hexInp) {
+      hexInp.addEventListener("input", () => {
+        const clean = hexInp.value.trim();
+        const withHash = clean.startsWith("#") ? clean : `#${clean}`;
+        if (/^#[0-9A-Fa-f]{6}$/.test(withHash)) {
+          applyUiTheme({ ...currentUiTheme, [fieldKey]: withHash }, true);
+        }
+      });
+    }
+  }
+
+  document.querySelectorAll(".theme-swatch").forEach(sw => {
+    sw.addEventListener("click", () => {
+      const f = sw.dataset.themeField;
+      const c = sw.dataset.color;
+      if (!f || !c) return;
+      applyUiTheme({ ...currentUiTheme, [f]: c }, true);
+    });
+  });
+
+  const btnThemeReset = document.getElementById("btn-theme-reset");
+  if (btnThemeReset) {
+    btnThemeReset.addEventListener("click", () => {
+      applyUiTheme(DEFAULT_UI_THEME, true);
+      showToast(t("toastThemeReset"), "success");
     });
   }
 }
