@@ -19,7 +19,8 @@
 ### Key Features
 - **100% Local & Private on Windows (`Your_Filament_Manager.exe`)**: Connects to your cloud account and reads your local **Elegoo Slicer** session automatically via Windows DPAPI — your password and token stay on your PC and your filament database (`data/filament_db.json`) is stored locally.
 - **Automatic 4-Slot Spool Tracking**: Detects colors, materials, and slot assignments and deducts exact filament grams after every finished, stopped, or interrupted print.
-- **Spool Archive & Print History**: Edit remaining grams, full spool weight, material, and colors, or inspect exact grams straight from local `.gcode` files.
+- **Spool Archive & Print History**: Edit remaining grams, full spool weight (automatically preserving already printed grams), material, and colors, or inspect exact grams straight from local `.gcode` files.
+- **Customizable UI Colors (`🎨 UI Colors`)**: Choose from 8 built-in themes or customize the accent, background, and card colors with live color pickers/HEX inputs and automatic text contrast.
 - **QR-Code-Locked Mobile Web App (4G / 5G)**: Click **📱 Link Phone** on your Windows PC and scan the offline-generated QR code with your phone camera to open your synced dashboard anywhere as an installable PWA. Manual email/password login is disabled on the public Web App URL — access is only possible by scanning the QR code generated from your PC app.
 - **Bilingual Interface**: Instant **English / Italian** language switcher (`🌐 EN` / `🌐 IT`).
 
@@ -52,7 +53,8 @@ If this project saves you time or filaments, you can support the author here:
 
 ### Funzionalità principali
 - **100% Locale su PC Windows (`Your_Filament_Manager.exe`)**: legge in locale la sessione di **Elegoo Slicer** (o tramite login diretto) senza inviare password all'esterno e salva i dati in `data/filament_db.json`.
-- **Tracciamento automatico 4 Slot**: scala in automatico i grammi usati al termine (o all'arresto) di ogni stampa e legge i grammi esatti anche dai file `.gcode`.
+- **Tracciamento automatico 4 Slot**: scala in automatico i grammi usati al termine (o all'arresto) di ogni stampa, aggiorna in automatico i grammi rimasti se correggi il peso base della bobina e legge i grammi esatti anche dai file `.gcode`.
+- **Colori UI personalizzabili (`🎨 Colori UI`)**: scegli tra 8 temi pronti o imposta liberamente colore principale, sfondo e card con adattamento automatico del contrasto.
 - **Web App Mobile protetta da Codice QR (4G/5G)**: cliccando **📱 Collega Telefono** su PC puoi inquadrare il QR Code offline dallo smartphone per aprire la dashboard sincronizzata. Il login manuale dalla Web App è bloccato: si accede solo con il Codice QR del tuo PC.
 - **Italiano / Inglese**: selettore istantaneo `🌐 IT` / `🌐 EN`.
 

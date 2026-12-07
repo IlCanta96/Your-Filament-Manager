@@ -2600,33 +2600,21 @@ function renderPrinterSelect() {
 /**
  * Clean Stylized Spool SVG with non-overlapping percentage centered inside the hub
  */
-function createStylizedSpoolSvg(colorHex, percentage, size = 176) {
+function createStylizedSpoolSvg(colorHex, percentage, size = 156) {
   const pct = Math.max(0, Math.min(100, Number(percentage) || 0));
   const pctText = `${Math.round(pct)}%`;
 
-  const filamentR = 52;
-
-  const circumference = 376.99;
-  const dashOffset = circumference - (circumference * pct) / 100;
-  const ringColor = pct > 35 ? "var(--cyan)" : pct > 15 ? "#f59e0b" : "#f43f5e";
-
-  const fontSize = size < 110 ? 17 : 19;
+  const filamentR = 54;
+  const fontSize = size < 110 ? 18 : 20;
 
   return `
-    <svg viewBox="0 0 136 136" class="spool-svg" style="width:${size}px;height:${size}px">
-      <circle cx="68" cy="68" r="60" fill="none" stroke="var(--border-subtle)" stroke-width="5" />
-      <circle cx="68" cy="68" r="60" fill="none" stroke="${ringColor}" stroke-width="5"
-        stroke-linecap="round"
-        stroke-dasharray="${circumference}"
-        stroke-dashoffset="${dashOffset}"
-        transform="rotate(-90 68 68)" />
+    <svg viewBox="0 0 120 120" class="spool-svg" style="width:${size}px;height:${size}px">
+      <circle cx="60" cy="60" r="56" fill="#111622" stroke="rgba(255,255,255,0.18)" stroke-width="1.5" />
+      <circle cx="60" cy="60" r="${filamentR}" fill="${colorHex}" stroke="rgba(255,255,255,0.15)" stroke-width="1" />
 
-      <circle cx="68" cy="68" r="53" fill="#111622" stroke="rgba(255,255,255,0.18)" stroke-width="1.5" />
-      <circle cx="68" cy="68" r="${filamentR}" fill="${colorHex}" stroke="rgba(255,255,255,0.15)" stroke-width="1" />
+      <circle cx="60" cy="60" r="30" fill="#0b0e14" stroke="rgba(255,255,255,0.28)" stroke-width="2" />
 
-      <circle cx="68" cy="68" r="29" fill="#0b0e14" stroke="rgba(255,255,255,0.28)" stroke-width="2" />
-
-      <text x="68" y="68"
+      <text x="60" y="60"
         text-anchor="middle"
         dominant-baseline="central"
         fill="#ffffff"
@@ -2660,7 +2648,7 @@ function renderCanvasSlots() {
         </div>
 
         <div class="spool-visual-wrap">
-          ${createStylizedSpoolSvg(spool.color, pct, 176)}
+          ${createStylizedSpoolSvg(spool.color, pct, 156)}
         </div>
 
         <div class="slot-spool-name" title="${escapeHtml(spool.name)}">${escapeHtml(spool.name)}</div>
@@ -2716,7 +2704,7 @@ function renderInventoryGrid() {
       return `
         <div class="inventory-card">
           <div class="inv-card-top">
-            ${createStylizedSpoolSvg(spool.color, pct, 98)}
+            ${createStylizedSpoolSvg(spool.color, pct, 86)}
             <div class="inv-title-block">
               <h4 title="${escapeHtml(spool.name)}">${escapeHtml(spool.name)}</h4>
               <div class="inv-sub-badges">
