@@ -1420,23 +1420,37 @@ function recordSnapshotEntry(snaps, key, prevSnap, params) {
     taskUuid = "", fileCreateTime = "", fnUpdateTime = 0, now
   } = params;
   if (isActivelyPrinting) {
+    const sameUuid = Boolean(taskUuid && prevSnap?.taskUuid && taskUuid === prevSnap.taskUuid);
     const startedNewSession = Boolean(
       prevSnap && (
         prevSnap.finalized ||
         (taskUuid && prevSnap.taskUuid && taskUuid !== prevSnap.taskUuid) ||
-        (fnUpdateTime > 0 && Number(prevSnap.fnUpdateTime || 0) > 0 && fnUpdateTime > Number(prevSnap.fnUpdateTime) + 5000) ||
-        (Number(prevSnap.printDuration || 0) > 60 && printDuration < Number(prevSnap.printDuration || 0) - 30) ||
-        (currentLayer > 0 && Number(prevSnap.currentLayer || 0) > 0 && currentLayer < Number(prevSnap.currentLayer) - 1)
+        (!sameUuid && (
+          (Number(prevSnap.printDuration || 0) > 60 && printDuration < Number(prevSnap.printDuration || 0) - 30) ||
+          (currentLayer > 0 && Number(prevSnap.currentLayer || 0) > 0 && currentLayer < Number(prevSnap.currentLayer) - 1) ||
+          (Number(prevSnap.lastPrintingAt || 0) > 0 && (now - Number(prevSnap.lastPrintingAt)) > 15 * 60 * 1000 && printDuration < 180)
+        ))
       )
     );
+    if (startedNewSession && prevSnap && !prevSnap.finalized && (
+      Number(prevSnap.progress || 0) >= 2 || Number(prevSnap.currentLayer || 0) >= 2 || prevSnap.reachedComplete
+    )) {
+      const archiveKey = `${key}::prev:${prevSnap.sessionId || prevSnap.lastPrintingAt || now}`;
+      if (!snaps[archiveKey]) {
+        snaps[archiveKey] = {
+          ...prevSnap,
+          firstIdleAt: Number(prevSnap.firstIdleAt || now)
+        };
+      }
+    }
     const basePrev = startedNewSession ? {} : (prevSnap || {});
-    const inferredStart = (fnUpdateTime > 0 && fnUpdateTime <= now && now - fnUpdateTime < 12 * 3600 * 1000)
-      ? fnUpdateTime
-      : now;
+    const inferredStart = totalDuration > 0
+      ? (now - totalDuration * 1000)
+      : (printDuration > 0
+        ? (now - printDuration * 1000)
+        : ((fnUpdateTime > 0 && fnUpdateTime <= now && now - fnUpdateTime < 12 * 3600 * 1000) ? fnUpdateTime : now));
     const prevRem = Number(basePrev.lastRemainingSec || 0);
-    const nextRem = (prog >= 5 && remainingTimeSec > 0)
-      ? (prevRem > 0 ? Math.min(prevRem, remainingTimeSec) : remainingTimeSec)
-      : prevRem;
+    const nextRem = (prog >= 2 && remainingTimeSec > 0) ? remainingTimeSec : prevRem;
     snaps[key] = {
       sessionId: basePrev.sessionId || basePrev.startedAt || basePrev.updatedAt || now,
       startedAtMs: basePrev.startedAtMs || inferredStart,
@@ -1554,7 +1568,9 @@ function syncCanvasSlotsFromCloudReport(rawReportData) {
   state._currentActivePrint = {
     isActivelyPrinting,
     baseFilename: baseFn,
-    fileCreateTime: validFileCreateTime
+    fileCreateTime: validFileCreateTime,
+    taskUuid,
+    sessionId: 0
   };
 
   if (fn) {
@@ -1567,6 +1583,7 @@ function syncCanvasSlotsFromCloudReport(rawReportData) {
       taskUuid, fileCreateTime: validFileCreateTime, fnUpdateTime, now
     };
     recordSnapshotEntry(state.liveSnapshotsByFile, canonKey, prevSnap, snapParams);
+    state._currentActivePrint.sessionId = Number(state.liveSnapshotsByFile[canonKey]?.sessionId || 0);
     if (fn !== canonKey && state.liveSnapshotsByFile[fn]) {
       recordSnapshotEntry(state.liveSnapshotsByFile, fn, state.liveSnapshotsByFile[fn], snapParams);
     }
@@ -1806,20 +1823,26 @@ function getLiveSnapshotForTask(filename, baseFilename, ev = null) {
 
 function finalizeMatchingSnapshotsForTask(filename, baseFilename, ev = null) {
   const snaps = state.liveSnapshotsByFile || {};
-  const keys = [
-    filename,
-    baseFilename,
-    normalizeFileKey(baseFilename),
-    ev?.file_create_time ? "ctime:" + ev.file_create_time : ""
-  ].filter(Boolean);
+  const targetKey = normalizeFileKey(baseFilename);
+  const taskUuid = String(ev?.task_id || "").trim();
+  const ctimeKey = ev?.file_create_time ? "ctime:" + ev.file_create_time : "";
   const beginMs = Number(ev?.begin_time || 0) * 1000;
   const endMs = Number(ev?.end_time || 0) * 1000;
   let updated = false;
-  for (const k of keys) {
-    const s = snaps[k];
+  for (const [k, s] of Object.entries(snaps)) {
     if (!s || s.finalized) continue;
+    const rawKey = k.replace(/::prev:\d+$/, "");
+    const snapKeyNorm = normalizeFileKey(String(s.filename || rawKey).split("/").pop().split("\\").pop());
+    const matchesKey =
+      (taskUuid && s.taskUuid && String(s.taskUuid) === taskUuid) ||
+      (ctimeKey && k === ctimeKey) ||
+      k === filename ||
+      k === baseFilename ||
+      rawKey === targetKey ||
+      snapKeyNorm === targetKey;
+    if (!matchesKey) continue;
     const snapLastMs = Number(s.lastPrintingAt || s.updatedAt || s.sessionId || 0);
-    if (snapLastMs > 0 && (beginMs > 0 || endMs > 0)) {
+    if (snapLastMs > 0 && (beginMs > 0 || endMs > 0) && !(taskUuid && s.taskUuid && String(s.taskUuid) === taskUuid)) {
       if (beginMs > 0 && snapLastMs < beginMs - 60000) continue;
       if (endMs > 0 && snapLastMs > endMs + 3600 * 1000) continue;
       if (!beginMs && endMs > 0 && snapLastMs < endMs - 6 * 3600 * 1000) continue;
@@ -1936,6 +1959,38 @@ function reconcileExistingPrintsAndSpools() {
     }
   }
 
+  // Self-heal snapshot prints falsely marked Completed (100%) when live snapshot proved significant remaining time
+  const snapValues = Object.values(state.liveSnapshotsByFile || {});
+  for (const p of state.prints || []) {
+    if (!p || p.userEditedPrint || !String(p.cloudTaskId || "").startsWith("snap:") || Number(p.status) !== 1) continue;
+    const matchedSnap = snapValues.find(s => s && typeof s === "object" && (
+      (p.taskUuid && s.taskUuid && s.taskUuid === p.taskUuid) ||
+      (s.sessionId && String(p.cloudTaskId).endsWith(":" + s.sessionId))
+    ));
+    if (!matchedSnap || matchedSnap.reachedComplete) continue;
+    const snapIdleGap = Number(matchedSnap.firstIdleAt || 0) > Number(matchedSnap.lastPrintingAt || 0)
+      ? Math.round((Number(matchedSnap.firstIdleAt) - Number(matchedSnap.lastPrintingAt)) / 1000)
+      : 60;
+    const snapProg = Number(matchedSnap.progress || 0);
+    if (Number(matchedSnap.lastRemainingSec || 0) > Math.max(180, snapIdleGap + 120) && snapProg > 0 && snapProg < 95) {
+      const newPct = Math.round(snapProg);
+      const fm = findCachedFileMeta(p.filename, p.filename, null);
+      const baseGrams = Number(fm?.totalFilamentUsed ?? p.totalEstimatedGrams ?? p.actualGrams ?? 0);
+      const newActual = round1((baseGrams * newPct) / 100);
+      const refund = round1(Number(p.actualGrams || 0) - newActual);
+      p.status = 3;
+      p.progressPct = newPct;
+      p.actualGrams = newActual;
+      if (p.gramsDeducted && refund > 0) {
+        const sp = state.spools.find(s => s.id === p.spoolId);
+        if (sp) {
+          sp.remainingWeight = Math.max(0, round1(Number(sp.remainingWeight || 0) + refund));
+        }
+      }
+      changed = true;
+    }
+  }
+
   for (const p of state.prints || []) {
     if (!p || p.gramsDeducted) continue;
 
@@ -2023,7 +2078,7 @@ async function recoverMissingPrintsFromSnapshots(sn, nowMs = Date.now()) {
       }
       if (!resolvedFn && cm && cm.filename) resolvedFn = cm.filename;
     } else if (!resolvedFn) {
-      resolvedFn = snapKey;
+      resolvedFn = snapKey.replace(/::prev:\d+$/, "");
     }
     if (!resolvedFn) continue;
 
@@ -2098,8 +2153,14 @@ async function recoverMissingPrintsFromSnapshots(sn, nowMs = Date.now()) {
     }
 
     const isSameActivePrint = activeInfo.isActivelyPrinting && (
-      (activeInfo.baseFilename && normalizeFileKey(activeInfo.baseFilename) === g.fileKey) ||
-      (g.fileCreateTimeSec && activeInfo.fileCreateTime === g.fileCreateTimeSec)
+      (activeInfo.taskUuid && g.taskUuid)
+        ? activeInfo.taskUuid === g.taskUuid
+        : (
+            (!activeInfo.sessionId || !g.sessionId || Number(activeInfo.sessionId) === Number(g.sessionId)) && (
+              (activeInfo.baseFilename && normalizeFileKey(activeInfo.baseFilename) === g.fileKey) ||
+              (g.fileCreateTimeSec && activeInfo.fileCreateTime === g.fileCreateTimeSec)
+            )
+          )
     );
     if (isSameActivePrint) continue;
 
@@ -2128,6 +2189,7 @@ async function recoverMissingPrintsFromSnapshots(sn, nowMs = Date.now()) {
       if (!p) return false;
       if (p.cloudTaskId === syntheticTaskId || p.snapshotTaskId === syntheticTaskId) return true;
       if (g.taskUuid && p.taskUuid && p.taskUuid === g.taskUuid) return true;
+      if (g.taskUuid && p.taskUuid && p.taskUuid !== g.taskUuid) return false;
       if (normalizeFileKey(p.filename) !== g.fileKey) return false;
       if (!sessionStartAnchor) return true;
       const pTs = Number(p.timestamp || 0);
@@ -2178,18 +2240,28 @@ async function recoverMissingPrintsFromSnapshots(sn, nowMs = Date.now()) {
       : (g.lastActiveMs + Math.min(65000, Math.max(0, nowMs - g.lastActiveMs)));
     const wallDurationSec = startMs > 0 && endMs > startMs ? Math.round((endMs - startMs) / 1000) : 0;
 
+    const idleGapSec = endMs > g.lastActiveMs ? Math.round((endMs - g.lastActiveMs) / 1000) : 60;
+    const remainingLayers = (effectiveTotalLayer > 0 && g.currentLayer > 0)
+      ? Math.max(0, effectiveTotalLayer - g.currentLayer)
+      : -1;
+    const remContradictsComplete = g.lastRemainingSec > 0 && g.lastRemainingSec > Math.max(180, idleGapSec + 120);
+    const wallLooksComplete = estPrintSec > 0 && !g.wasPaused && !remContradictsComplete && wallDurationSec >= estPrintSec * 0.94;
+    const layersContradictComplete = effectiveTotalLayer >= 10 && g.currentLayer > 0 &&
+      remainingLayers > Math.max(4, Math.ceil(effectiveTotalLayer * 0.05)) &&
+      !(g.lastRemainingSec > 0 && g.lastRemainingSec <= idleGapSec + 90) &&
+      g.progress < 97 &&
+      !wallLooksComplete;
+    const cannotBeComplete = Boolean(g.reachedStopped || remContradictsComplete || layersContradictComplete);
+
     const isComplete = g.reachedComplete || (
-      !g.reachedStopped && (
-        g.progress >= 92 ||
+      !cannotBeComplete && (
+        g.progress >= 95 ||
         (effectiveTotalLayer > 0 && g.currentLayer >= Math.max(2, effectiveTotalLayer - 2)) ||
-        (g.lastRemainingSec > 0 && g.lastRemainingSec <= 180 && g.progress >= 70) ||
-        (estPrintSec > 0 && g.progress >= 75 && (
-          g.printDuration >= estPrintSec * 0.75 ||
-          (!g.wasPaused && wallDurationSec >= estPrintSec * 0.82)
-        )) ||
-        (estPrintSec > 0 && estPrintSec <= 360 && g.progress >= 45 && (
-          g.printDuration + 75 >= estPrintSec * 0.80 ||
-          (!g.wasPaused && wallDurationSec >= estPrintSec * 0.85)
+        (g.lastRemainingSec > 0 && g.lastRemainingSec <= Math.max(90, idleGapSec + 45) && g.progress >= 85) ||
+        (wallLooksComplete && g.progress >= 80) ||
+        (estPrintSec > 0 && estPrintSec <= 360 && g.progress >= 70 && (
+          g.printDuration + Math.min(90, idleGapSec + 15) >= estPrintSec * 0.90 ||
+          wallLooksComplete
         ))
       )
     );
@@ -2364,19 +2436,6 @@ async function syncWithElegooCloud(showFeedback = false) {
 
       const snapshot = getLiveSnapshotForTask(filename, baseFilename, ev);
 
-      // Ignore prints cancelled immediately or during pre-heating / bed-leveling / purge before extrusion started
-      if (taskStatus !== 1) {
-        const cancelledPreExtrusion =
-          (snapshot && !snapshot.reachedComplete && Number(snapshot.currentLayer || 0) < 2 && Number(snapshot.progress || 0) < 2) ||
-          (!snapshot && durationSec <= 240);
-        if (cancelledPreExtrusion) {
-          if (finalizeMatchingSnapshotsForTask(filename, baseFilename, ev)) {
-            anyCloudStateChanged = true;
-          }
-          continue;
-        }
-      }
-
       // Look up exact slicer metadata from printer file list or single file detail
       let fileMeta = findCachedFileMeta(filename, baseFilename, ev);
 
@@ -2395,6 +2454,24 @@ async function syncWithElegooCloud(showFeedback = false) {
               break;
             }
           } catch {}
+        }
+      }
+
+      const estimatedPrintTimeSec = Number(fileMeta?.printTime || parseSlicerTimeSecFromFilename(baseFilename) || 0);
+      const preheatCutoffSec = estimatedPrintTimeSec > 0
+        ? Math.min(240, Math.max(90, Math.round(estimatedPrintTimeSec * 0.25)))
+        : 240;
+
+      // Ignore prints cancelled immediately or during pre-heating / bed-leveling / purge before extrusion started
+      if (taskStatus !== 1) {
+        const cancelledPreExtrusion =
+          (snapshot && !snapshot.reachedComplete && Number(snapshot.currentLayer || 0) < 2 && Number(snapshot.progress || 0) < 2) ||
+          (!snapshot && durationSec <= preheatCutoffSec);
+        if (cancelledPreExtrusion) {
+          if (finalizeMatchingSnapshotsForTask(filename, baseFilename, ev)) {
+            anyCloudStateChanged = true;
+          }
+          continue;
         }
       }
 
@@ -2434,7 +2511,6 @@ async function syncWithElegooCloud(showFeedback = false) {
 
       // Determine completion percentage (100% if completed, or partial % if stopped/interrupted)
       let progressPct = 100;
-      const estimatedPrintTimeSec = Number(fileMeta?.printTime || parseSlicerTimeSecFromFilename(baseFilename) || 0);
 
       if (taskStatus === 1) {
         progressPct = 100;
@@ -2443,9 +2519,11 @@ async function syncWithElegooCloud(showFeedback = false) {
           progressPct = Math.round(snapshot.progress);
         } else if (snapshot && snapshot.totalLayer > 0 && snapshot.currentLayer > 0) {
           progressPct = Math.max(1, Math.min(99, Math.round((snapshot.currentLayer / snapshot.totalLayer) * 100)));
-        } else if (estimatedPrintTimeSec > 0 && durationSec > 240) {
-          const netExtrusionSec = durationSec - 240;
+        } else if (estimatedPrintTimeSec > 0 && durationSec > preheatCutoffSec) {
+          const netExtrusionSec = durationSec - preheatCutoffSec;
           progressPct = Math.max(1, Math.min(99, Math.round((netExtrusionSec / estimatedPrintTimeSec) * 100)));
+        } else if (durationSec > preheatCutoffSec) {
+          progressPct = 50;
         } else {
           if (finalizeMatchingSnapshotsForTask(filename, baseFilename, ev)) {
             anyCloudStateChanged = true;
@@ -2468,6 +2546,7 @@ async function syncWithElegooCloud(showFeedback = false) {
       const existingSnapPrint = state.prints.find(p => {
         if (!String(p.cloudTaskId || "").startsWith("snap:")) return false;
         if (taskUuid && p.taskUuid && p.taskUuid === taskUuid) return true;
+        if (taskUuid && p.taskUuid && p.taskUuid !== taskUuid) return false;
         if (normalizeFileKey(p.filename) !== fileKey) return false;
         const pTs = Number(p.timestamp || 0);
         if (beginTimeSec > 0 && pTs < (beginTimeSec * 1000) - 60000) return false;
