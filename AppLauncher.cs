@@ -40,7 +40,6 @@ namespace YourFilamentManager
         private static string _pairingFile;
         private static volatile bool _running = true;
         private static TcpListener _listener;
-        private static System.Threading.Timer _slicerWatchTimer;
 
         private const int SwShow = 5;
         private const int SwRestore = 9;
@@ -65,7 +64,7 @@ namespace YourFilamentManager
         };
 
         [STAThread]
-        private static void Main(string[] args)
+        private static void Main()
         {
             ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
 
@@ -75,24 +74,6 @@ namespace YourFilamentManager
             _dbFile = Path.Combine(_dataDir, "filament_db.json");
             _pairingFile = Path.Combine(_dataDir, "slicer_pairing.json");
             Directory.CreateDirectory(_dataDir);
-
-            bool isHeadlessSync = false;
-            if (args != null)
-            {
-                for (int i = 0; i < args.Length; i++)
-                {
-                    if (string.Equals(args[i], "--sync-token", StringComparison.OrdinalIgnoreCase))
-                    {
-                        isHeadlessSync = true;
-                        break;
-                    }
-                }
-            }
-            if (isHeadlessSync)
-            {
-                RunHeadlessTokenSync();
-                return;
-            }
 
             string profileDir = Path.Combine(_dataDir, "desktop_app_profile");
             Directory.CreateDirectory(profileDir);
@@ -151,16 +132,6 @@ namespace YourFilamentManager
                 acceptThread.IsBackground = true;
                 acceptThread.Start();
 
-                _slicerWatchTimer = new System.Threading.Timer(delegate
-                {
-                    SyncPairedSlicerTokenIfNeeded();
-                }, null, 5000, 60000);
-
-                ThreadPool.QueueUserWorkItem(delegate
-                {
-                    EnsureBackgroundTokenSyncScheduled();
-                });
-
                 string appUrl = "http://127.0.0.1:" + boundPort;
 
                 try
@@ -204,7 +175,6 @@ namespace YourFilamentManager
                 finally
                 {
                     _running = false;
-                    try { if (_slicerWatchTimer != null) _slicerWatchTimer.Dispose(); } catch { }
                     try { if (_listener != null) _listener.Stop(); } catch { }
                 }
             }
@@ -224,43 +194,13 @@ namespace YourFilamentManager
             return "";
         }
 
-        private static int FindActiveLoopbackPortOrNegative()
+        private static int FindActiveLoopbackPort()
         {
             for (int p = BasePort; p <= MaxPort; p++)
             {
                 if (IsPortOpen("127.0.0.1", p, 120)) return p;
             }
-            return -1;
-        }
-
-        private static int FindActiveLoopbackPort()
-        {
-            int p = FindActiveLoopbackPortOrNegative();
-            return p > 0 ? p : BasePort;
-        }
-
-        private static void RunHeadlessTokenSync()
-        {
-            try
-            {
-                int activePort = FindActiveLoopbackPortOrNegative();
-                if (activePort > 0)
-                {
-                    HttpWebRequest req = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:" + activePort + "/api/slicer/status");
-                    req.Method = "GET";
-                    req.Timeout = 8000;
-                    using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
-                    {
-                        resp.Close();
-                    }
-                    return;
-                }
-            }
-            catch
-            {
-            }
-
-            SyncPairedSlicerTokenIfNeeded();
+            return BasePort;
         }
 
         private static bool PushTokenToConfiguredCloud(string region, string token, string refreshToken)
@@ -310,31 +250,6 @@ namespace YourFilamentManager
             {
             }
             return false;
-        }
-
-        private static void EnsureBackgroundTokenSyncScheduled()
-        {
-            try
-            {
-                string exePath = Application.ExecutablePath;
-                if (string.IsNullOrWhiteSpace(exePath) || !File.Exists(exePath)) return;
-                string args = "/Create /SC MINUTE /MO 5 /TN \"YourFilamentManager_TokenSync\" /TR \"\\\"" + exePath + "\\\" --sync-token\" /F";
-                ProcessStartInfo psi = new ProcessStartInfo
-                {
-                    FileName = "schtasks.exe",
-                    Arguments = args,
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                    WindowStyle = ProcessWindowStyle.Hidden
-                };
-                using (Process proc = Process.Start(psi))
-                {
-                    if (proc != null) proc.WaitForExit(10000);
-                }
-            }
-            catch
-            {
-            }
         }
 
         private static int StartLoopbackListener()
@@ -1191,7 +1106,25 @@ namespace YourFilamentManager
                 HttpResult res = InvokeElegooHttp(targetUrl, "GET", null, token);
                 if (res.Body != null && (res.Body.IndexOf("\"code\":401", StringComparison.OrdinalIgnoreCase) >= 0 || res.Body.IndexOf("\"code\":\"401\"", StringComparison.OrdinalIgnoreCase) >= 0))
                 {
-                    SyncPairedSlicerTokenIfNeeded();
+                    string healedToken = TryHealLocalOrRefreshToken(region, token);
+                    if (!string.IsNullOrWhiteSpace(healedToken) && healedToken != token)
+                    {
+                        HttpResult retried = InvokeElegooHttp(targetUrl, "GET", null, healedToken);
+                        if (retried.Body != null && retried.Body.IndexOf("\"code\":401", StringComparison.OrdinalIgnoreCase) < 0 && retried.Body.IndexOf("\"code\":\"401\"", StringComparison.OrdinalIgnoreCase) < 0)
+                        {
+                            res = retried;
+                            try
+                            {
+                                var parsed = ser.DeserializeObject(res.Body) as Dictionary<string, object>;
+                                if (parsed != null)
+                                {
+                                    parsed["_refreshedToken"] = healedToken;
+                                    res.Body = ser.Serialize(parsed);
+                                }
+                            }
+                            catch { }
+                        }
+                    }
                 }
                 WriteJsonResponse(stream, res.StatusCode, string.IsNullOrEmpty(res.Body) ? "{}" : res.Body);
             }
@@ -1199,6 +1132,68 @@ namespace YourFilamentManager
             {
                 WriteJsonResponse(stream, 500, ser.Serialize(new Dictionary<string, object> { { "code", 500 }, { "msg", ex.Message } }));
             }
+        }
+
+        private static string TryHealLocalOrRefreshToken(string region, string currentToken)
+        {
+            try
+            {
+                SyncPairedSlicerTokenIfNeeded();
+                string rawDb = ReadDbFileRaw();
+                string refreshTok = "";
+                if (!string.IsNullOrWhiteSpace(rawDb))
+                {
+                    var dbObj = NewSerializer().DeserializeObject(rawDb) as Dictionary<string, object>;
+                    var authObj = dbObj != null && dbObj.ContainsKey("auth") ? dbObj["auth"] as Dictionary<string, object> : null;
+                    if (authObj != null)
+                    {
+                        string dbTok = GetStr(authObj, "token").Trim();
+                        if (!string.IsNullOrWhiteSpace(dbTok) && dbTok != currentToken)
+                        {
+                            return dbTok;
+                        }
+                        refreshTok = GetStr(authObj, "refreshToken").Trim();
+                    }
+                }
+
+                if (string.IsNullOrWhiteSpace(refreshTok))
+                {
+                    var slicerInfo = ReadElegooSlicerUserInfo();
+                    if (slicerInfo != null)
+                    {
+                        refreshTok = GetStr(slicerInfo, "refreshToken").Trim();
+                    }
+                }
+
+                if (!string.IsNullOrWhiteSpace(refreshTok))
+                {
+                    string baseUrl = GetMatrixBaseUrl(region);
+                    string reqJson = NewSerializer().Serialize(new Dictionary<string, object>
+                    {
+                        { "clientId", "Slicer" },
+                        { "refreshToken", refreshTok }
+                    });
+                    HttpResult refRes = InvokeElegooHttp(baseUrl + "/api/v1/account-center-server/account-auth/token/refresh", "POST", reqJson, null);
+                    var refObj = NewSerializer().DeserializeObject(refRes.Body ?? "{}") as Dictionary<string, object>;
+                    var refData = refObj != null && refObj.ContainsKey("data") ? refObj["data"] as Dictionary<string, object> : null;
+                    string newTok = refData != null ? GetStr(refData, "token").Trim() : "";
+                    if (string.IsNullOrEmpty(newTok) && refData != null) newTok = GetStr(refData, "accessToken").Trim();
+                    string newRef = refData != null ? GetStr(refData, "refreshToken").Trim() : "";
+                    if (string.IsNullOrEmpty(newRef)) newRef = refreshTok;
+
+                    if (!string.IsNullOrWhiteSpace(newTok))
+                    {
+                        var liveUser = TestElegooTokenLive(region, newTok);
+                        SyncTokenIntoLocalDb(region, newTok, newRef, liveUser);
+                        PushTokenToConfiguredCloud(region, newTok, newRef);
+                        return newTok;
+                    }
+                }
+            }
+            catch
+            {
+            }
+            return null;
         }
 
         // ====================================================================

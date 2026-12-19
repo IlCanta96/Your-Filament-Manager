@@ -933,6 +933,24 @@ document.addEventListener("DOMContentLoaded", async () => {
             return;
           }
           if (slicerData && slicerData.available && slicerData.needsForcedRelogin) {
+            await loadPersistentState();
+            if (state.auth.loggedIn && state.auth.token) {
+              try {
+                const checkResp = await cloudProxyRequest("/api/v1/account-center-server/account-info/account", "GET");
+                if (checkResp && (checkResp.code === 0 || checkResp.code === 200 || !checkResp.code) && checkResp.data && (checkResp.data.id || checkResp.data.email)) {
+                  state.auth.user = checkResp.data;
+                  state.auth.email = checkResp.data.email || state.auth.email;
+                  saveBrowserSession(state.auth);
+                  const resyncBtn = document.getElementById("btn-slicer-resync");
+                  if (resyncBtn) resyncBtn.classList.remove("hidden");
+                  renderAll();
+                  await syncWithElegooCloud(false);
+                  showDashboardView();
+                  startAutoSyncTimer();
+                  return;
+                }
+              } catch {}
+            }
             activateLoginTab("slicer");
             updateSlicerStatusUi(slicerData);
             showLoginView();
