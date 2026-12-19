@@ -382,8 +382,8 @@ export class FilamentStore {
                 existingInBody &&
                 clientHadOlderState &&
                 !existingInBody.userEditedPrint &&
-                !String(sp.cloudTaskId).startsWith("snap:") &&
-                String(existingInBody.cloudTaskId || "").startsWith("snap:")
+                !isSyntheticTaskId(sp.cloudTaskId) &&
+                isSyntheticTaskId(existingInBody.cloudTaskId)
               ) {
                 const prevGrams = existingInBody.gramsDeducted ? Number(existingInBody.actualGrams || 0) : 0;
                 const deltaGrams = round1(Number(sp.actualGrams || 0) - prevGrams);
@@ -409,7 +409,7 @@ export class FilamentStore {
         delete body.newlyDeductedBySpool;
       }
 
-      // Preserve server-only password verifier & subscription metadata across saves
+      // Preserve server-only password verifier, refreshToken, fileRecoveryBaselineMs & subscription metadata across saves
       if (currentStored?.auth) {
         body.auth = body.auth || {};
         if (currentStored.auth.passwordHash && !body.auth.passwordHash) {
@@ -418,6 +418,14 @@ export class FilamentStore {
         if (currentStored.auth.passwordSalt && !body.auth.passwordSalt) {
           body.auth.passwordSalt = currentStored.auth.passwordSalt;
         }
+        if (currentStored.auth.refreshToken && !body.auth.refreshToken && (!body.auth.token || body.auth.token === currentStored.auth.token)) {
+          body.auth.refreshToken = currentStored.auth.refreshToken;
+        }
+      }
+      if (Number(currentStored?.fileRecoveryBaselineMs || 0) > 0) {
+        body.fileRecoveryBaselineMs = Number(body.fileRecoveryBaselineMs || 0) > 0
+          ? Math.min(Number(body.fileRecoveryBaselineMs), Number(currentStored.fileRecoveryBaselineMs))
+          : Number(currentStored.fileRecoveryBaselineMs);
       }
       if (!body.subscription) {
         body.subscription = currentStored?.subscription || { tier: "free", active: true };
@@ -620,6 +628,11 @@ function areColorsEquivalentOnCanvas(hexA, hexB) {
 
 function normalizeFileKey(name) {
   return String(name || "").trim().replace(/^\/+/, "").toLowerCase();
+}
+
+function isSyntheticTaskId(id) {
+  const s = String(id || "");
+  return s.startsWith("snap:") || s.startsWith("file:");
 }
 
 function printsMatchSameSession(a, b) {
@@ -1351,6 +1364,194 @@ function reconcileExistingPrintsAndSpools(state, newlyDeductedBySpool = null) {
   return changed;
 }
 
+async function tryRefreshElegooToken(env, accountKey, state) {
+  const refreshTok = String(state?.auth?.refreshToken || "").trim();
+  if (!refreshTok) return null;
+  const region = state?.auth?.region || "intl";
+  try {
+    const resp = await fetch(`${getMatrixBaseUrl(region)}/api/v1/account-center-server/account-auth/token/refresh`, {
+      method: "POST",
+      headers: getMatrixHeaders(""),
+      body: JSON.stringify({ clientId: "Slicer", refreshToken: refreshTok })
+    });
+    const data = await resp.json();
+    const newToken = String(data?.data?.token || data?.data?.accessToken || "").trim();
+    if (!newToken) return null;
+    const newRefresh = String(data?.data?.refreshToken || refreshTok).trim();
+    state.auth = state.auth || {};
+    state.auth.token = newToken;
+    state.auth.refreshToken = newRefresh;
+    state.validTokens = Array.from(new Set([...(state.validTokens || []), newToken])).slice(-25);
+    await saveDbStateForAccount(env, accountKey, state);
+    return newToken;
+  } catch {
+    return null;
+  }
+}
+
+function recoverMissedPrintsFromFileCache(state, opts = {}) {
+  const { activePrintInfo = {}, newlyDeductedBySpool = null, nowMs = Date.now() } = opts;
+  let baselineUpdated = false;
+
+  if (!state.fileRecoveryBaselineMs || Number(state.fileRecoveryBaselineMs) <= 0) {
+    const hasHistory =
+      (Array.isArray(state.prints) && state.prints.length > 0) ||
+      Object.keys(state.liveSnapshotsByFile || {}).length > 0;
+    if (hasHistory) {
+      const spoolTimes = (state.spools || []).map(s => Number(s?.createdAt || 0)).filter(t => t > 0);
+      const minSpoolCreated = spoolTimes.length > 0 ? Math.min(...spoolTimes) : 0;
+      state.fileRecoveryBaselineMs = Math.max(minSpoolCreated, nowMs - 7 * 86400 * 1000);
+    } else {
+      state.fileRecoveryBaselineMs = nowMs;
+    }
+    baselineUpdated = true;
+  }
+
+  const baselineMs = Number(state.fileRecoveryBaselineMs || 0);
+  const manualDeleted = new Set((state.manuallyDeletedTaskIds || []).map(String));
+  const ignoredSet = new Set((state.ignoredCloudTaskIds || []).map(String));
+
+  const uniqueMap = new Map();
+  for (const entry of Object.values(state.fileMetaCache || {})) {
+    if (!entry || !entry.filename) continue;
+    const baseFilename = String(entry.filename).split("/").pop().split("\\").pop();
+    const fileKey = normalizeFileKey(baseFilename);
+    if (!fileKey) continue;
+    const rawCt = Number(entry.createTime || 0);
+    const createTimeMs = rawCt > 1e12 ? rawCt : (rawCt > 1e9 ? rawCt * 1000 : 0);
+    if (createTimeMs <= 0) continue;
+    const createTimeSec = Math.floor(createTimeMs / 1000);
+    const dedupKey = `${fileKey}::${createTimeSec}`;
+    if (!uniqueMap.has(dedupKey)) {
+      uniqueMap.set(dedupKey, { entry, baseFilename, fileKey, createTimeMs, createTimeSec });
+    }
+  }
+
+  const candidates = Array.from(uniqueMap.values()).sort((a, b) => a.createTimeMs - b.createTimeMs);
+  if (candidates.length === 0) return { recoveredCount: 0, baselineUpdated };
+
+  const allStartTimestamps = [];
+  for (const c of candidates) allStartTimestamps.push(c.createTimeMs);
+  for (const s of Object.values(state.liveSnapshotsByFile || {})) {
+    if (!s || typeof s !== "object") continue;
+    const st = Number(s.startedAtMs || s.sessionId || 0);
+    if (st > 0) allStartTimestamps.push(st);
+  }
+  for (const p of state.prints || []) {
+    if (!p) continue;
+    const fm = findCachedFileMeta(state, p.filename, p.filename, null);
+    const estSec = Number(fm?.printTime || parseSlicerTimeSecFromFilename(p.filename) || 0);
+    const st = Number(p.timestamp || 0) - estSec * 1000;
+    if (st > 0) allStartTimestamps.push(st);
+  }
+
+  const snapEntries = Object.entries(state.liveSnapshotsByFile || {});
+  let recoveredCount = 0;
+
+  for (const cand of candidates) {
+    if (cand.createTimeMs <= baselineMs) continue;
+
+    const syntheticTaskId = `file:${cand.fileKey}:${cand.createTimeSec}`;
+    if (manualDeleted.has(syntheticTaskId) || ignoredSet.has(syntheticTaskId)) continue;
+
+    const isSameActivePrint = activePrintInfo.isActivelyPrinting && (
+      (activePrintInfo.baseFilename && normalizeFileKey(activePrintInfo.baseFilename) === cand.fileKey) ||
+      (activePrintInfo.fileCreateTime && String(activePrintInfo.fileCreateTime) === String(cand.createTimeSec))
+    );
+    if (isSameActivePrint) continue;
+
+    const estPrintSec = Number(cand.entry.printTime || parseSlicerTimeSecFromFilename(cand.baseFilename) || 0);
+    if (nowMs < cand.createTimeMs + Math.max(180, estPrintSec) * 1000 + 180000) continue;
+
+    const hasMatchingSnap = snapEntries.some(([k, s]) => {
+      if (!s || typeof s !== "object") return false;
+      if (String(s.fileCreateTime || "") === String(cand.createTimeSec)) return true;
+      if (k === `ctime:${cand.createTimeSec}` || k === `ctime:${cand.createTimeMs}`) return true;
+      const rawKey = k.replace(/::prev:\d+$/, "");
+      const snapFileKey = normalizeFileKey(String(s.filename || rawKey).split("/").pop().split("\\").pop());
+      if (snapFileKey !== cand.fileKey) return false;
+      const snapTs = Number(s.startedAtMs || s.sessionId || s.lastPrintingAt || s.updatedAt || 0);
+      if (snapTs <= 0) return false;
+      const windowEnd = cand.createTimeMs + Math.max(estPrintSec * 2500, 4 * 3600 * 1000);
+      return snapTs >= cand.createTimeMs - 120000 && snapTs <= windowEnd;
+    });
+    if (hasMatchingSnap) continue;
+
+    const hasMatchingPrint = (state.prints || []).some(p => {
+      if (!p) return false;
+      if (p.cloudTaskId === syntheticTaskId || p.snapshotTaskId === syntheticTaskId) return true;
+      if (normalizeFileKey(p.filename) !== cand.fileKey) return false;
+      const pTs = Number(p.timestamp || 0);
+      const windowEnd = cand.createTimeMs + Math.max(estPrintSec * 2500, 6 * 3600 * 1000);
+      return pTs >= cand.createTimeMs - 120000 && pTs <= windowEnd;
+    });
+    if (hasMatchingPrint) continue;
+
+    let nextStartMs = Infinity;
+    for (const t of allStartTimestamps) {
+      if (t > cand.createTimeMs + 5000 && t < nextStartMs) nextStartMs = t;
+    }
+    const gapSec = Number.isFinite(nextStartMs) ? Math.round((nextStartMs - cand.createTimeMs) / 1000) : Infinity;
+    const preheatCutoffSec = estPrintSec > 0
+      ? Math.min(240, Math.max(90, Math.round(estPrintSec * 0.25)))
+      : 240;
+
+    if (gapSec <= preheatCutoffSec + 60) continue;
+
+    let taskStatus = 1;
+    let progressPct = 100;
+    let endMs = Math.min(nowMs - 60000, cand.createTimeMs + (estPrintSec > 0 ? (estPrintSec + 180) * 1000 : 600000));
+    if (estPrintSec > 0 && gapSec < estPrintSec * 0.90) {
+      taskStatus = 3;
+      progressPct = Math.max(1, Math.min(99, Math.round(((gapSec - preheatCutoffSec) / estPrintSec) * 100)));
+      endMs = cand.createTimeMs + gapSec * 1000;
+    }
+
+    let isEstimatedFromTime = false;
+    let totalFilamentUsedGrams = Number(cand.entry.totalFilamentUsed ?? cand.entry.totalFilamentUsedGrams ?? 0);
+    if (totalFilamentUsedGrams <= 0) {
+      const lenMm = Number(cand.entry.totalFilamentUsedLength ?? 0);
+      if (lenMm > 0) totalFilamentUsedGrams = round1((lenMm / 1000) * 2.98);
+    }
+    if (totalFilamentUsedGrams <= 0 && estPrintSec > 0) {
+      totalFilamentUsedGrams = estimateFilamentGramsFromDuration(estPrintSec, cand.baseFilename);
+      isEstimatedFromTime = true;
+    }
+    if (totalFilamentUsedGrams <= 0) continue;
+
+    const actualGrams = round1((totalFilamentUsedGrams * progressPct) / 100);
+    const slotUsed = resolveSlotForPrint(state, cand.entry, cand.baseFilename, { file_create_time: String(cand.createTimeSec) }) || 1;
+    const targetSpool = state.spools.find(s => Number(s.slot) === Number(slotUsed)) || state.spools[0];
+    const spoolId = targetSpool ? targetSpool.id : "";
+
+    if (targetSpool && actualGrams > 0) {
+      targetSpool.remainingWeight = Math.max(0, round1(Number(targetSpool.remainingWeight || 0) - actualGrams));
+      if (newlyDeductedBySpool) {
+        newlyDeductedBySpool[targetSpool.id] = round1((newlyDeductedBySpool[targetSpool.id] || 0) + actualGrams);
+      }
+    }
+
+    state.prints.unshift({
+      id: "print-" + nowMs + "-" + Math.random().toString(36).slice(2, 6),
+      cloudTaskId: syntheticTaskId,
+      snapshotTaskId: syntheticTaskId,
+      filename: cand.baseFilename,
+      status: taskStatus,
+      spoolId,
+      totalEstimatedGrams: round1(totalFilamentUsedGrams),
+      progressPct,
+      actualGrams,
+      gramsDeducted: true,
+      estimatedFromTime: isEstimatedFromTime,
+      timestamp: endMs
+    });
+
+    recoveredCount++;
+  }
+
+  return { recoveredCount, baselineUpdated };
+}
+
 /**
  * Syncs a single user's Elegoo Cloud account in the background
  */
@@ -1361,12 +1562,19 @@ async function syncAccountWithElegooCloud(env, accountKey) {
   const baseUpdatedAt = Number(state.updatedAt || 0);
   const newlyDeductedBySpool = {};
   const region = state.auth.region || "intl";
-  const token = state.auth.token;
+  let token = state.auth.token;
   let sn = state.selectedPrinterSn;
   let changed = false;
 
   if (!sn) {
-    const devResp = await matrixFetch(region, token, "/api/v1/device-management-server/device/list", "GET");
+    let devResp = await matrixFetch(region, token, "/api/v1/device-management-server/device/list", "GET");
+    if (devResp && (devResp.code === 401 || devResp.code === "401")) {
+      const refreshed = await tryRefreshElegooToken(env, accountKey, state);
+      if (refreshed) {
+        token = refreshed;
+        devResp = await matrixFetch(region, token, "/api/v1/device-management-server/device/list", "GET");
+      }
+    }
     if (devResp?.data?.length > 0) {
       sn = devResp.data[0].serialNo;
       state.selectedPrinterSn = sn;
@@ -1390,12 +1598,24 @@ async function syncAccountWithElegooCloud(env, accountKey) {
   let activePrintInfo = { isActivelyPrinting: false, baseFilename: "", fileCreateTime: "", taskUuid: "", sessionId: 0 };
 
   // 1. Live Report Data (unpacked from Elegoo Cloud report-data/list object)
-  const reportResp = await matrixFetch(
+  let reportResp = await matrixFetch(
     region,
     token,
     `/api/v1/device-management-server/device/report-data/list?deviceCode=${encodeURIComponent(sn)}`,
     "GET"
   );
+  if (reportResp && (reportResp.code === 401 || reportResp.code === "401")) {
+    const refreshed = await tryRefreshElegooToken(env, accountKey, state);
+    if (refreshed) {
+      token = refreshed;
+      reportResp = await matrixFetch(
+        region,
+        token,
+        `/api/v1/device-management-server/device/report-data/list?deviceCode=${encodeURIComponent(sn)}`,
+        "GET"
+      );
+    }
+  }
 
   if (reportResp && reportResp.data) {
     const map = unpackCloudReportData(reportResp.data);
@@ -1835,13 +2055,16 @@ async function syncAccountWithElegooCloud(env, accountKey) {
     const fileKey = normalizeFileKey(baseFilename);
     const taskUuid = String(ev.task_id || "").trim();
     const existingSnapPrint = state.prints.find(p => {
-      if (!String(p.cloudTaskId || "").startsWith("snap:")) return false;
+      if (!isSyntheticTaskId(p.cloudTaskId)) return false;
       if (taskUuid && p.taskUuid && p.taskUuid === taskUuid) return true;
       if (taskUuid && p.taskUuid && p.taskUuid !== taskUuid) return false;
+      if (String(p.cloudTaskId || "").startsWith("file:") && ev.file_create_time && String(p.cloudTaskId).endsWith(":" + ev.file_create_time)) {
+        return true;
+      }
       if (normalizeFileKey(p.filename) !== fileKey) return false;
       const pTs = Number(p.timestamp || 0);
       if (beginTimeSec > 0 && pTs < (beginTimeSec * 1000) - 60000) return false;
-      return Math.abs(pTs - printTimestamp) <= 2 * 3600 * 1000;
+      return Math.abs(pTs - printTimestamp) <= 4 * 3600 * 1000;
     });
 
     if (existingSnapPrint) {
@@ -1900,6 +2123,14 @@ async function syncAccountWithElegooCloud(env, accountKey) {
     newlyDeductedBySpool
   });
   if (snapRecovery.recoveredCount > 0 || snapRecovery.snapshotsUpdated) {
+    changed = true;
+  }
+
+  const fileRecovery = recoverMissedPrintsFromFileCache(state, {
+    activePrintInfo,
+    newlyDeductedBySpool
+  });
+  if (fileRecovery.recoveredCount > 0 || fileRecovery.baselineUpdated) {
     changed = true;
   }
 
@@ -2026,7 +2257,7 @@ export default {
           if (shouldAdoptNewToken) {
             state.auth.token = reqToken;
             if (authCheck.user) state.auth.user = authCheck.user;
-            state.validTokens = Array.from(new Set([...(state.validTokens || []), reqToken])).slice(-10);
+            state.validTokens = Array.from(new Set([...(state.validTokens || []), reqToken])).slice(-25);
           }
           await saveDbStateForAccount(env, accountParam || reqToken, state);
         }
@@ -2056,7 +2287,7 @@ export default {
             body.auth = body.auth || {};
             body.auth.token = existing.auth.token;
           }
-          body.validTokens = Array.from(new Set([...(existing.validTokens || []), tokenToSave, body.auth?.token].filter(Boolean))).slice(-10);
+          body.validTokens = Array.from(new Set([...(existing.validTokens || []), tokenToSave, body.auth?.token].filter(Boolean))).slice(-25);
         } else {
           body.validTokens = [tokenToSave];
         }
@@ -2087,18 +2318,24 @@ export default {
 
         // Allow pasting / syncing a 32-char Elegoo Cloud token directly (e.g. from Elegoo Slicer Bridge)
         if (/^[a-f0-9]{32}$/i.test(manualToken)) {
+          const manualRefreshToken = String(reqData.refreshToken || "").trim();
           const prof = await matrixFetch(region, manualToken, "/api/v1/account-center-server/account-info/account", "GET");
           if (prof && (prof.code === 0 || prof.code === 200) && prof.data && prof.data.id) {
             const accKey = prof.data.email || email || prof.data.id;
             const existing = await getDbStateForAccount(env, accKey);
+            let savedRefresh = manualRefreshToken;
             if (existing) {
               existing.auth = existing.auth || {};
               existing.auth.token = manualToken;
+              if (manualRefreshToken) {
+                existing.auth.refreshToken = manualRefreshToken;
+              }
+              savedRefresh = existing.auth.refreshToken || "";
               existing.auth.region = region;
               existing.auth.email = prof.data.email || existing.auth.email || email;
               existing.auth.user = prof.data;
               existing.auth.loggedIn = true;
-              existing.validTokens = Array.from(new Set([...(existing.validTokens || []), manualToken])).slice(-10);
+              existing.validTokens = Array.from(new Set([...(existing.validTokens || []), manualToken])).slice(-25);
               await saveDbStateForAccount(env, accKey, existing);
             } else {
               await saveDbStateForAccount(env, accKey, {
@@ -2108,7 +2345,7 @@ export default {
                   region,
                   email: prof.data.email || email,
                   token: manualToken,
-                  refreshToken: "",
+                  refreshToken: manualRefreshToken,
                   user: prof.data
                 },
                 spools: [],
@@ -2125,7 +2362,7 @@ export default {
               ok: true,
               region,
               token: manualToken,
-              refreshToken: "",
+              refreshToken: savedRefresh,
               user: prof.data,
               reusedSession: true
             }));
@@ -2211,7 +2448,7 @@ export default {
                 existing.auth.loggedIn = true;
                 existing.auth.passwordSalt = saltHex;
                 existing.auth.passwordHash = hashHex;
-                existing.validTokens = Array.from(new Set([...(existing.validTokens || []), token])).slice(-10);
+                existing.validTokens = Array.from(new Set([...(existing.validTokens || []), token])).slice(-25);
                 await saveDbStateForAccount(env, accKey, existing);
               } else {
                 await saveDbStateForAccount(env, accKey, {
@@ -2295,12 +2532,13 @@ export default {
 
         let data = await matrixFetch(region, activeToken, endpoint, "GET", null);
 
-        // If Elegoo rejected the client's token with 401, check whether a newer token exists for this verified account
-        if (data && (data.code === 401 || data.code === "401") && !swappedToken) {
+        // If Elegoo rejected the client's token with 401, check whether a newer token exists or auto-refresh via refreshToken
+        if (data && (data.code === 401 || data.code === "401")) {
           if (!existingState) {
             existingState = await getDbStateForAccount(env, accountKey || reqToken);
           }
           if (
+            !swappedToken &&
             existingState?.auth?.token &&
             existingState.auth.token !== reqToken &&
             Array.isArray(existingState.validTokens) &&
@@ -2310,6 +2548,20 @@ export default {
             if (retried && retried.code !== 401 && retried.code !== "401") {
               data = retried;
               swappedToken = existingState.auth.token;
+            }
+          }
+          const isAuthorizedForRefresh = existingState && (
+            existingState.auth?.token === reqToken ||
+            (Array.isArray(existingState.validTokens) && existingState.validTokens.includes(reqToken))
+          );
+          if (data && (data.code === 401 || data.code === "401") && isAuthorizedForRefresh) {
+            const refreshedTok = await tryRefreshElegooToken(env, accountKey || reqToken, existingState);
+            if (refreshedTok) {
+              const retriedRefresh = await matrixFetch(region, refreshedTok, endpoint, "GET", null);
+              if (retriedRefresh && retriedRefresh.code !== 401 && retriedRefresh.code !== "401") {
+                data = retriedRefresh;
+                swappedToken = refreshedTok;
+              }
             }
           }
         }
