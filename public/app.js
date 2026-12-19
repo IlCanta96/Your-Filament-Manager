@@ -609,10 +609,22 @@ function buildMobilePairingUrl() {
   }
 
   if (clean) {
-    return `${clean}/#token=${encodeURIComponent(token)}&region=${encodeURIComponent(region)}`;
+    const basePairUrl = `${clean}/#token=${encodeURIComponent(token)}&region=${encodeURIComponent(region)}`;
+    const rt = String(state.auth.refreshToken || "").trim();
+    if (rt) {
+      const withRt = `${basePairUrl}&rt=${encodeURIComponent(rt)}`;
+      if (withRt.length <= 205) return withRt;
+    }
+    return basePairUrl;
   }
 
-  return `elegoo-cc2://pair?token=${encodeURIComponent(token)}&region=${encodeURIComponent(region)}`;
+  const baseLocalUrl = `elegoo-cc2://pair?token=${encodeURIComponent(token)}&region=${encodeURIComponent(region)}`;
+  const rt = String(state.auth.refreshToken || "").trim();
+  if (rt) {
+    const withRt = `${baseLocalUrl}&rt=${encodeURIComponent(rt)}`;
+    if (withRt.length <= 205) return withRt;
+  }
+  return baseLocalUrl;
 }
 
 function renderMobileQrModal() {
@@ -820,6 +832,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       const hashParams = new URLSearchParams(hashStr);
       const queryParams = new URLSearchParams(window.location.search);
       const urlToken = String(hashParams.get("token") || queryParams.get("token") || "").trim();
+      const urlRefresh = String(hashParams.get("rt") || hashParams.get("refreshToken") || queryParams.get("rt") || queryParams.get("refreshToken") || "").trim();
       const rawUrlRegion = String(hashParams.get("region") || queryParams.get("region") || "intl").trim().toLowerCase();
       const urlRegion = rawUrlRegion === "cn" ? "cn" : "intl";
       if (/^[a-f0-9]{32}$/i.test(urlToken)) {
@@ -831,7 +844,7 @@ document.addEventListener("DOMContentLoaded", async () => {
           region: urlRegion,
           email: "Token Cloud",
           token: urlToken,
-          refreshToken: "",
+          refreshToken: urlRefresh,
           user: null
         };
         let tokenVerified = false;
