@@ -27,11 +27,13 @@ const COLOR_NAMES_IT = {
 
 const DEFAULT_IGNORED_OLD_TASK_IDS = [];
 
+const FIXED_MANUAL_LOAD_PURGE_GRAMS = 0.3;
+
 const DEFAULT_PURGE_SETTINGS = {
   startPurgeGrams: 0.7,
   startPurgeOnlyOnSlotChange: true,
   autoManualLoadEnabled: true,
-  manualLoadPurgeGrams: 0.7,
+  manualLoadPurgeGrams: FIXED_MANUAL_LOAD_PURGE_GRAMS,
   defaultManualPurgeGrams: 1.0,
   updatedAt: 0
 };
@@ -57,9 +59,7 @@ function normalizePurgeSettings(raw) {
     autoManualLoadEnabled: src.autoManualLoadEnabled === undefined
       ? DEFAULT_PURGE_SETTINGS.autoManualLoadEnabled
       : Boolean(src.autoManualLoadEnabled),
-    manualLoadPurgeGrams: src.manualLoadPurgeGrams === undefined
-      ? DEFAULT_PURGE_SETTINGS.manualLoadPurgeGrams
-      : clamp(src.manualLoadPurgeGrams, 0, 50, DEFAULT_PURGE_SETTINGS.manualLoadPurgeGrams),
+    manualLoadPurgeGrams: FIXED_MANUAL_LOAD_PURGE_GRAMS,
     defaultManualPurgeGrams: defManual > 0 ? defManual : DEFAULT_PURGE_SETTINGS.defaultManualPurgeGrams,
     updatedAt: Math.max(0, Number(src.updatedAt || 0) || 0)
   };
@@ -456,16 +456,15 @@ const I18N = {
     btnThemeReset: "↺ Ripristina Default",
     btnDone: "Fatto",
     toastThemeReset: "Colori UI ripristinati ai valori originali.",
-    btnPurgeSettings: "Spurghi",
+    btnPurgeSettings: "Impostazioni Spurghi",
     btnPurgeSettingsTitle: "Impostazioni Spurghi e Sprechi",
     filterPurges: "💧 Spurghi",
     modalPurgeSettingsTitle: "💧 Impostazioni Spurghi e Sprechi",
     labelStartPurgeGrams: "Spurgo automatico avvio stampa (Start G-code, g)",
     hintStartPurgeGrams: "Default 0,7 g (CC2 stock L200; es. 1,3 g se usi L400). Pesa sulla bilancia per calibrarlo. 0 = disattivato.",
     labelStartPurgeOnlyOnChange: "Applica solo quando il filamento iniziale cambia rispetto all'ultima stampa",
-    labelAutoManualLoad: "Rileva automaticamente carichi/cambi filamento manuali da Cloud (a stampante ferma)",
-    labelManualLoadGrams: "Grammi per cambio filamento manuale rilevato (g)",
-    hintManualLoadGrams: "Scalati automaticamente quando carichi uno slot a stampante ferma.",
+    labelAutoManualLoad: "Rileva automaticamente carichi/cambi filamento manuali da Cloud (-0,3 g fissi)",
+    hintAutoManualLoad: "Quando cambi o carichi uno slot a stampante ferma, la CC2 estrude 0,3 g fissi.",
     labelDefaultManualPurge: "Valore predefinito spurgo manuale (g)",
     hintDefaultManualPurge: "Precompilato nel tasto rapido Spurgo manuale (sempre modificabile al volo).",
     modalQuickPurgeTitle: "💧 Registra Spurgo Manuale",
@@ -613,16 +612,15 @@ const I18N = {
     btnThemeReset: "↺ Reset Defaults",
     btnDone: "Done",
     toastThemeReset: "UI colors reset to defaults.",
-    btnPurgeSettings: "Purges",
+    btnPurgeSettings: "Purge Settings",
     btnPurgeSettingsTitle: "Purge & Waste Settings",
     filterPurges: "💧 Purges",
     modalPurgeSettingsTitle: "💧 Purge & Waste Settings",
     labelStartPurgeGrams: "Auto Start G-code purge (g)",
     hintStartPurgeGrams: "Default 0.7 g (stock CC2 L200; e.g. 1.3 g if using L400). Weigh on a scale to fine-tune. 0 = disabled.",
     labelStartPurgeOnlyOnChange: "Apply only when initial filament changes vs previous print",
-    labelAutoManualLoad: "Auto-detect manual filament loads from Cloud (while idle)",
-    labelManualLoadGrams: "Grams per detected manual load (g)",
-    hintManualLoadGrams: "Automatically deducted when a slot is loaded while printer is idle.",
+    labelAutoManualLoad: "Auto-detect manual filament loads from Cloud (-0.3 g fixed)",
+    hintAutoManualLoad: "When loading or swapping a slot while idle, the CC2 purges a fixed 0.3 g.",
     labelDefaultManualPurge: "Default quick manual purge (g)",
     hintDefaultManualPurge: "Prefilled in the Quick Purge modal (always editable).",
     modalQuickPurgeTitle: "💧 Log Manual Purge",
@@ -4814,7 +4812,6 @@ function bindEvents() {
       document.getElementById("setting-start-purge-grams").value = ps.startPurgeGrams;
       document.getElementById("setting-start-purge-slot-change").checked = Boolean(ps.startPurgeOnlyOnSlotChange);
       document.getElementById("setting-auto-manual-load").checked = Boolean(ps.autoManualLoadEnabled);
-      document.getElementById("setting-manual-load-grams").value = ps.manualLoadPurgeGrams;
       document.getElementById("setting-default-manual-purge").value = ps.defaultManualPurgeGrams;
       document.getElementById("modal-purge-settings").classList.remove("hidden");
     });
@@ -4828,7 +4825,7 @@ function bindEvents() {
         startPurgeGrams: document.getElementById("setting-start-purge-grams").value,
         startPurgeOnlyOnSlotChange: document.getElementById("setting-start-purge-slot-change").checked,
         autoManualLoadEnabled: document.getElementById("setting-auto-manual-load").checked,
-        manualLoadPurgeGrams: document.getElementById("setting-manual-load-grams").value,
+        manualLoadPurgeGrams: FIXED_MANUAL_LOAD_PURGE_GRAMS,
         defaultManualPurgeGrams: document.getElementById("setting-default-manual-purge").value,
         updatedAt: Date.now()
       });

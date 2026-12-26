@@ -661,6 +661,14 @@ textarea:focus {
   padding: 7px 10px;
 }
 
+.canvas-panel-footer {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-subtle);
+}
+
 /* ========================================================================= */
 /* ARCHIVIO BOBINE                                                           */
 /* ========================================================================= */

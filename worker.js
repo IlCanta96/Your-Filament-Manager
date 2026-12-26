@@ -644,11 +644,13 @@ const COLOR_NAMES_IT = {
 
 const DEFAULT_IGNORED_OLD_TASK_IDS = [];
 
+const FIXED_MANUAL_LOAD_PURGE_GRAMS = 0.3;
+
 const DEFAULT_PURGE_SETTINGS = {
   startPurgeGrams: 0.7,
   startPurgeOnlyOnSlotChange: true,
   autoManualLoadEnabled: true,
-  manualLoadPurgeGrams: 0.7,
+  manualLoadPurgeGrams: FIXED_MANUAL_LOAD_PURGE_GRAMS,
   defaultManualPurgeGrams: 1.0,
   updatedAt: 0
 };
@@ -674,9 +676,7 @@ function normalizePurgeSettings(raw) {
     autoManualLoadEnabled: src.autoManualLoadEnabled === undefined
       ? DEFAULT_PURGE_SETTINGS.autoManualLoadEnabled
       : Boolean(src.autoManualLoadEnabled),
-    manualLoadPurgeGrams: src.manualLoadPurgeGrams === undefined
-      ? DEFAULT_PURGE_SETTINGS.manualLoadPurgeGrams
-      : clamp(src.manualLoadPurgeGrams, 0, 50, DEFAULT_PURGE_SETTINGS.manualLoadPurgeGrams),
+    manualLoadPurgeGrams: FIXED_MANUAL_LOAD_PURGE_GRAMS,
     defaultManualPurgeGrams: defManual > 0 ? defManual : DEFAULT_PURGE_SETTINGS.defaultManualPurgeGrams,
     updatedAt: Math.max(0, Number(src.updatedAt || 0) || 0)
   };
