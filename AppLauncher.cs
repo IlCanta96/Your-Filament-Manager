@@ -1,6 +1,8 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
@@ -8,6 +10,7 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
@@ -369,6 +372,12 @@ namespace YourFilamentManager
                     if (path == "/api/slicer/adopt-current" && method == "POST")
                     {
                         WriteJsonResponse(stream, 200, HandleSlicerAdoptCurrent());
+                        return;
+                    }
+
+                    if (path == "/api/slicer/uploads" && method == "GET")
+                    {
+                        WriteJsonResponse(stream, 200, HandleSlicerUploads());
                         return;
                     }
 
@@ -920,6 +929,153 @@ namespace YourFilamentManager
             catch (Exception ex)
             {
                 return ser.Serialize(new Dictionary<string, object> { { "ok", false }, { "error", ex.Message } });
+            }
+        }
+
+        private static string HandleSlicerUploads()
+        {
+            var ser = NewSerializer();
+            var uploads = new List<Dictionary<string, object>>();
+            try
+            {
+                string logDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ElegooSlicer", "log");
+                if (!Directory.Exists(logDir))
+                {
+                    return ser.Serialize(new Dictionary<string, object> { { "ok", true }, { "uploads", uploads } });
+                }
+
+                string[] logFiles = Directory.GetFiles(logDir, "debug_*.log*");
+                foreach (string fp in logFiles)
+                {
+                    try
+                    {
+                        using (FileStream fs = new FileStream(fp, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                        using (StreamReader reader = new StreamReader(fs, Encoding.UTF8))
+                        {
+                            string line;
+                            while ((line = reader.ReadLine()) != null)
+                            {
+                                if (line.IndexOf("\"method\":\"start_upload\"", StringComparison.Ordinal) < 0) continue;
+
+                                long uploadedAtMs = 0L;
+                                Match tsMatch = Regex.Match(line, @"(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})");
+                                if (tsMatch.Success)
+                                {
+                                    DateTime dt;
+                                    if (DateTime.TryParseExact(
+                                        tsMatch.Groups[1].Value,
+                                        "yyyy-MM-dd HH:mm:ss",
+                                        CultureInfo.InvariantCulture,
+                                        DateTimeStyles.AssumeLocal,
+                                        out dt))
+                                    {
+                                        uploadedAtMs = new DateTimeOffset(dt).ToUnixTimeMilliseconds();
+                                    }
+                                }
+
+                                int jsonStart = line.IndexOf('{');
+                                if (jsonStart < 0) continue;
+
+                                string rawJson = line.Substring(jsonStart);
+                                string cleanJson = Regex.Replace(rawJson, "\"thumbnail\"\\s*:\\s*\"[^\"]*\"", "\"thumbnail\":\"\"");
+
+                                var obj = ser.DeserializeObject(cleanJson) as Dictionary<string, object>;
+                                if (obj == null || !obj.ContainsKey("params")) continue;
+                                var prms = obj["params"] as Dictionary<string, object>;
+                                if (prms == null) continue;
+
+                                string modelName = GetStr(prms, "modelName").Trim();
+                                if (string.IsNullOrEmpty(modelName)) continue;
+
+                                double totalWeight = 0.0;
+                                if (prms.ContainsKey("totalWeight") && prms["totalWeight"] != null)
+                                {
+                                    double.TryParse(
+                                        Convert.ToString(prms["totalWeight"], CultureInfo.InvariantCulture),
+                                        NumberStyles.Any,
+                                        CultureInfo.InvariantCulture,
+                                        out totalWeight);
+                                }
+
+                                var breakdownList = new List<Dictionary<string, object>>();
+                                if (prms.ContainsKey("filamentList") && prms["filamentList"] is IEnumerable)
+                                {
+                                    foreach (object rawItem in (IEnumerable)prms["filamentList"])
+                                    {
+                                        var item = rawItem as Dictionary<string, object>;
+                                        if (item == null) continue;
+
+                                        double w = 0.0;
+                                        if (item.ContainsKey("filamentWeight") && item["filamentWeight"] != null)
+                                        {
+                                            double.TryParse(
+                                                Convert.ToString(item["filamentWeight"], CultureInfo.InvariantCulture),
+                                                NumberStyles.Any,
+                                                CultureInfo.InvariantCulture,
+                                                out w);
+                                        }
+                                        if (w <= 0.01) continue;
+
+                                        int slot = 0;
+                                        if (item.ContainsKey("mappedMmsFilament"))
+                                        {
+                                            var mms = item["mappedMmsFilament"] as Dictionary<string, object>;
+                                            if (mms != null && mms.ContainsKey("trayId") && mms["trayId"] != null)
+                                            {
+                                                int trayId;
+                                                if (int.TryParse(Convert.ToString(mms["trayId"], CultureInfo.InvariantCulture), out trayId) && trayId >= 0 && trayId <= 3)
+                                                {
+                                                    slot = trayId + 1;
+                                                }
+                                            }
+                                        }
+                                        if (slot < 1 || slot > 4)
+                                        {
+                                            int idx = GetInt(item, "index");
+                                            slot = idx + 1;
+                                            if (slot < 1) slot = 1;
+                                            if (slot > 4) slot = 4;
+                                        }
+
+                                        breakdownList.Add(new Dictionary<string, object>
+                                        {
+                                            { "slot", slot },
+                                            { "grams", Math.Round(w, 2) },
+                                            { "color", GetStr(item, "filamentColor").Trim() },
+                                            { "type", GetStr(item, "filamentType").Trim() },
+                                            { "name", GetStr(item, "filamentName").Trim() }
+                                        });
+                                    }
+                                }
+
+                                if (breakdownList.Count == 0) continue;
+
+                                string filename = modelName.EndsWith(".gcode", StringComparison.OrdinalIgnoreCase)
+                                    ? modelName
+                                    : modelName + ".gcode";
+
+                                uploads.Add(new Dictionary<string, object>
+                                {
+                                    { "modelName", modelName },
+                                    { "filename", filename },
+                                    { "totalWeight", Math.Round(totalWeight, 2) },
+                                    { "uploadedAtMs", uploadedAtMs },
+                                    { "filamentBreakdown", breakdownList }
+                                });
+                            }
+                        }
+                    }
+                    catch
+                    {
+                    }
+                }
+
+                uploads.Sort((a, b) => GetInt64(a, "uploadedAtMs").CompareTo(GetInt64(b, "uploadedAtMs")));
+                return ser.Serialize(new Dictionary<string, object> { { "ok", true }, { "uploads", uploads } });
+            }
+            catch (Exception ex)
+            {
+                return ser.Serialize(new Dictionary<string, object> { { "ok", false }, { "error", ex.Message }, { "uploads", uploads } });
             }
         }
 
@@ -1586,7 +1742,7 @@ namespace YourFilamentManager
 
         public static string UpsertDbAuth(string dbJson, string authJson, long updatedAt)
         {
-            string defaultDb = "{\"spools\":[],\"prints\":[],\"fileMetaCache\":{},\"liveSnapshotsByFile\":{},\"ignoredCloudTaskIds\":[],\"manuallyDeletedTaskIds\":[],\"auth\":" + authJson + ",\"updatedAt\":" + updatedAt + "}";
+            string defaultDb = "{\"spools\":[],\"prints\":[],\"fileMetaCache\":{},\"liveSnapshotsByFile\":{},\"ignoredCloudTaskIds\":[],\"manuallyDeletedTaskIds\":[],\"auth\":" + authJson + ",\"updatedAt\":0}";
             if (string.IsNullOrWhiteSpace(dbJson)) return defaultDb;
 
             string s = dbJson.Trim();
@@ -1623,10 +1779,10 @@ namespace YourFilamentManager
                 for (int p = 0; p < pairs.Count; p++)
                 {
                     if (pairs[p][1] == "auth") { pairs[p][2] = authJson; foundAuth = true; }
-                    else if (pairs[p][1] == "updatedAt") { pairs[p][2] = updatedAt.ToString(); foundUpdated = true; }
+                    else if (pairs[p][1] == "updatedAt") { foundUpdated = true; }
                 }
                 if (!foundAuth) pairs.Insert(0, new string[] { "\"auth\"", "auth", authJson });
-                if (!foundUpdated) pairs.Add(new string[] { "\"updatedAt\"", "updatedAt", updatedAt.ToString() });
+                if (!foundUpdated) pairs.Add(new string[] { "\"updatedAt\"", "updatedAt", "0" });
 
                 StringBuilder sb = new StringBuilder();
                 sb.Append('{');

@@ -367,10 +367,20 @@
               <option value="2" data-i18n="optInterrupted">⚠️ Interrotta</option>
             </select>
           </div>
-          <div class="form-group">
+          <div class="form-group" id="print-single-spool-group">
             <label for="print-spool-select" data-i18n="labelSpoolUsed">Bobina Usata</label>
             <select id="print-spool-select" required></select>
           </div>
+        </div>
+
+        <label class="multi-spool-toggle">
+          <input type="checkbox" id="print-multi-toggle" />
+          <span data-i18n="labelMultiFilament">🎨 Stampa multi-filamento (dividi su più bobine)</span>
+        </label>
+
+        <div id="print-multi-box" class="multi-spool-box hidden">
+          <div id="print-multi-rows" class="multi-spool-rows"></div>
+          <button type="button" id="btn-add-multi-spool" class="btn btn-glass btn-xs" data-i18n="btnAddMultiSpool">+ Aggiungi bobina</button>
         </div>
 
         <div class="weight-box">

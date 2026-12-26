@@ -769,12 +769,74 @@ textarea:focus {
   min-width: 220px;
 }
 
+.history-color-dots {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.history-color-dots .history-color-dot + .history-color-dot {
+  margin-left: -5px;
+}
+
 .history-color-dot {
   width: 14px;
   height: 14px;
   border-radius: 50%;
   flex-shrink: 0;
   border: 1px solid rgba(255, 255, 255, 0.35);
+}
+
+.multi-spool-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.82rem;
+  color: var(--text-secondary);
+  margin-bottom: 10px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.multi-spool-toggle input[type="checkbox"] {
+  width: auto;
+  accent-color: var(--cyan);
+}
+
+.multi-spool-box {
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  padding: 10px;
+  margin-bottom: 12px;
+}
+
+.multi-spool-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.multi-spool-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.multi-spool-row select {
+  flex: 1;
+  min-width: 0;
+}
+
+.multi-spool-row input[type="number"] {
+  width: 92px;
+  flex-shrink: 0;
+}
+
+.multi-spool-row .btn-remove-multi {
+  flex-shrink: 0;
+  padding: 6px 8px;
 }
 
 .history-title {
