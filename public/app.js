@@ -29,7 +29,7 @@ const DEFAULT_IGNORED_OLD_TASK_IDS = [];
 
 const DEFAULT_PURGE_SETTINGS = {
   startPurgeGrams: 0.7,
-  startPurgeOnlyOnSlotChange: false,
+  startPurgeOnlyOnSlotChange: true,
   autoManualLoadEnabled: true,
   manualLoadPurgeGrams: 0.7,
   defaultManualPurgeGrams: 1.0,
