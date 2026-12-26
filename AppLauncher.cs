@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Drawing;
 using System.Globalization;
 using System.IO;
 using System.Net;
@@ -41,11 +42,58 @@ namespace YourFilamentManager
         private static string _dataDir;
         private static string _dbFile;
         private static string _pairingFile;
+        private static string _windowStateFile;
         private static volatile bool _running = true;
         private static TcpListener _listener;
 
         private const int SwShow = 5;
         private const int SwRestore = 9;
+        private const int SwShowNormal = 1;
+        private const int SwShowMinimized = 2;
+        private const int SwShowMaximized = 3;
+        private const uint WpfRestoreToMaximized = 2;
+        private const uint GwOwner = 4;
+        private const int GwlStyle = -16;
+        private const int WsCaption = 0x00C00000;
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct POINT
+        {
+            public int X;
+            public int Y;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct RECT
+        {
+            public int Left;
+            public int Top;
+            public int Right;
+            public int Bottom;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct WINDOWPLACEMENT
+        {
+            public int length;
+            public int flags;
+            public int showCmd;
+            public POINT ptMinPosition;
+            public POINT ptMaxPosition;
+            public RECT rcNormalPosition;
+        }
+
+        private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+        private sealed class WindowState
+        {
+            public string Mode = "normal";
+            public int X;
+            public int Y;
+            public int Width = 1320;
+            public int Height = 880;
+            public bool HasPosition;
+        }
 
         [DllImport("user32.dll")]
         private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
@@ -55,6 +103,30 @@ namespace YourFilamentManager
 
         [DllImport("user32.dll")]
         private static extern bool IsIconic(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsWindowVisible(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsZoomed(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+
+        [DllImport("user32.dll")]
+        private static extern bool GetWindowPlacement(IntPtr hWnd, ref WINDOWPLACEMENT lpwndpl);
+
+        [DllImport("user32.dll")]
+        private static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
+
+        [DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+        [DllImport("user32.dll")]
+        private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
 
         private static readonly HashSet<string> AllowedReadonlyEndpoints = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
@@ -76,6 +148,7 @@ namespace YourFilamentManager
             _dataDir = Path.Combine(_baseDir, "data");
             _dbFile = Path.Combine(_dataDir, "filament_db.json");
             _pairingFile = Path.Combine(_dataDir, "slicer_pairing.json");
+            _windowStateFile = Path.Combine(_dataDir, "window_state.json");
             Directory.CreateDirectory(_dataDir);
 
             string profileDir = Path.Combine(_dataDir, "desktop_app_profile");
@@ -92,6 +165,8 @@ namespace YourFilamentManager
                 return;
             }
 
+            WindowState savedWinState = LoadWindowState();
+
             bool createdNewMutex = false;
             using (Mutex mutex = new Mutex(true, "Local\\YourFilamentManagerNativeAppMutex", out createdNewMutex))
             {
@@ -105,7 +180,7 @@ namespace YourFilamentManager
                         Process.Start(new ProcessStartInfo
                         {
                             FileName = exe,
-                            Arguments = "--app=" + existingUrl + " --window-size=1320,880 --user-data-dir=\"" + profileDir + "\" --no-first-run --no-default-browser-check --disable-background-mode",
+                            Arguments = BuildBrowserArguments(existingUrl, profileDir, savedWinState),
                             WorkingDirectory = _baseDir,
                             UseShellExecute = false
                         });
@@ -144,11 +219,7 @@ namespace YourFilamentManager
                     {
                         ProcessStartInfo appPsi = new ProcessStartInfo();
                         appPsi.FileName = browserExe;
-                        appPsi.Arguments =
-                            "--app=" + appUrl +
-                            " --window-size=1320,880" +
-                            " --user-data-dir=\"" + profileDir + "\"" +
-                            " --no-first-run --no-default-browser-check --disable-background-mode";
+                        appPsi.Arguments = BuildBrowserArguments(appUrl, profileDir, savedWinState);
                         appPsi.WorkingDirectory = _baseDir;
                         appPsi.UseShellExecute = false;
 
@@ -156,6 +227,7 @@ namespace YourFilamentManager
                         {
                             if (appProc != null)
                             {
+                                MonitorAndPersistWindowState(appProc, savedWinState);
                                 appProc.WaitForExit();
                             }
                         }
@@ -180,6 +252,281 @@ namespace YourFilamentManager
                     _running = false;
                     try { if (_listener != null) _listener.Stop(); } catch { }
                 }
+            }
+        }
+
+        private static WindowState LoadWindowState()
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(_windowStateFile) || !File.Exists(_windowStateFile)) return null;
+                string raw = File.ReadAllText(_windowStateFile, Encoding.UTF8);
+                if (string.IsNullOrWhiteSpace(raw)) return null;
+
+                Dictionary<string, object> dict = NewSerializer().Deserialize<Dictionary<string, object>>(raw);
+                if (dict == null) return null;
+
+                string mode = dict.ContainsKey("mode") ? Convert.ToString(dict["mode"], CultureInfo.InvariantCulture) : "normal";
+                if (mode != "normal" && mode != "maximized" && mode != "fullscreen") mode = "normal";
+
+                WindowState ws = new WindowState { Mode = mode };
+
+                int width = dict.ContainsKey("width") ? Convert.ToInt32(dict["width"], CultureInfo.InvariantCulture) : 1320;
+                int height = dict.ContainsKey("height") ? Convert.ToInt32(dict["height"], CultureInfo.InvariantCulture) : 880;
+                if (width < 400 || width > 10000) width = 1320;
+                if (height < 300 || height > 10000) height = 880;
+                ws.Width = width;
+                ws.Height = height;
+
+                if (dict.ContainsKey("x") && dict.ContainsKey("y") && dict["x"] != null && dict["y"] != null)
+                {
+                    int x = Convert.ToInt32(dict["x"], CultureInfo.InvariantCulture);
+                    int y = Convert.ToInt32(dict["y"], CultureInfo.InvariantCulture);
+                    Rectangle candidate = new Rectangle(x, y, width, height);
+                    bool visibleOnAny = false;
+                    foreach (Screen scr in Screen.AllScreens)
+                    {
+                        Rectangle intersect = Rectangle.Intersect(scr.WorkingArea, candidate);
+                        if (intersect.Width >= 100 && intersect.Height >= 80)
+                        {
+                            visibleOnAny = true;
+                            break;
+                        }
+                    }
+                    if (!visibleOnAny)
+                    {
+                        Rectangle primary = Screen.PrimaryScreen.WorkingArea;
+                        ws.Width = Math.Min(width, Math.Max(400, primary.Width));
+                        ws.Height = Math.Min(height, Math.Max(300, primary.Height));
+                        x = primary.Left + Math.Max(0, (primary.Width - ws.Width) / 2);
+                        y = primary.Top + Math.Max(0, (primary.Height - ws.Height) / 2);
+                    }
+                    ws.X = x;
+                    ws.Y = y;
+                    ws.HasPosition = true;
+                }
+
+                return ws;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static void SaveWindowState(WindowState ws)
+        {
+            if (ws == null || string.IsNullOrEmpty(_windowStateFile)) return;
+            try
+            {
+                Dictionary<string, object> payload = new Dictionary<string, object>
+                {
+                    { "mode", ws.Mode ?? "normal" },
+                    { "width", ws.Width },
+                    { "height", ws.Height }
+                };
+                if (ws.HasPosition)
+                {
+                    payload["x"] = ws.X;
+                    payload["y"] = ws.Y;
+                }
+                string json = NewSerializer().Serialize(payload);
+                File.WriteAllText(_windowStateFile, json, new UTF8Encoding(false));
+            }
+            catch
+            {
+            }
+        }
+
+        private static string BuildBrowserArguments(string appUrl, string profileDir, WindowState saved)
+        {
+            StringBuilder sb = new StringBuilder();
+            sb.Append("--app=").Append(appUrl);
+            sb.Append(" --user-data-dir=\"").Append(profileDir).Append("\"");
+            sb.Append(" --no-first-run --no-default-browser-check --disable-background-mode");
+
+            if (saved == null)
+            {
+                sb.Append(" --window-size=1320,880");
+            }
+            else if (saved.Mode == "fullscreen")
+            {
+                sb.Append(" --start-fullscreen");
+            }
+            else if (saved.Mode == "maximized")
+            {
+                sb.Append(" --start-maximized");
+            }
+            else
+            {
+                sb.Append(" --window-size=").Append(saved.Width).Append(',').Append(saved.Height);
+                if (saved.HasPosition)
+                {
+                    sb.Append(" --window-position=").Append(saved.X).Append(',').Append(saved.Y);
+                }
+            }
+            return sb.ToString();
+        }
+
+        private static bool IsUsableAppWindow(IntPtr hWnd)
+        {
+            if (hWnd == IntPtr.Zero || !IsWindowVisible(hWnd)) return false;
+            RECT r;
+            if (!GetWindowRect(hWnd, out r)) return false;
+            return (r.Right - r.Left) >= 200 && (r.Bottom - r.Top) >= 200;
+        }
+
+        private static IntPtr FindBrowserWindowHandle(Process proc)
+        {
+            if (proc == null) return IntPtr.Zero;
+            try
+            {
+                proc.Refresh();
+                IntPtr main = proc.MainWindowHandle;
+                if (IsUsableAppWindow(main)) return main;
+
+                uint targetPid = (uint)proc.Id;
+                IntPtr found = IntPtr.Zero;
+                EnumWindows(delegate(IntPtr hWnd, IntPtr lParam)
+                {
+                    uint pid;
+                    GetWindowThreadProcessId(hWnd, out pid);
+                    if (pid == targetPid && GetWindow(hWnd, GwOwner) == IntPtr.Zero && IsUsableAppWindow(hWnd))
+                    {
+                        found = hWnd;
+                        return false;
+                    }
+                    return true;
+                }, IntPtr.Zero);
+                return found;
+            }
+            catch
+            {
+                return IntPtr.Zero;
+            }
+        }
+
+        private static WindowState ReadLiveWindowState(IntPtr hwnd, WindowState previous)
+        {
+            try
+            {
+                WINDOWPLACEMENT wp = new WINDOWPLACEMENT();
+                wp.length = Marshal.SizeOf(typeof(WINDOWPLACEMENT));
+                if (!GetWindowPlacement(hwnd, ref wp)) return null;
+
+                int normalW = wp.rcNormalPosition.Right - wp.rcNormalPosition.Left;
+                int normalH = wp.rcNormalPosition.Bottom - wp.rcNormalPosition.Top;
+                int normX = wp.rcNormalPosition.Left;
+                int normY = wp.rcNormalPosition.Top;
+
+                WindowState next = new WindowState
+                {
+                    Mode = previous != null ? previous.Mode : "normal",
+                    X = (normalW >= 400 && normalH >= 300) ? normX : (previous != null ? previous.X : 0),
+                    Y = (normalW >= 400 && normalH >= 300) ? normY : (previous != null ? previous.Y : 0),
+                    Width = (normalW >= 400 && normalH >= 300) ? normalW : (previous != null ? previous.Width : 1320),
+                    Height = (normalW >= 400 && normalH >= 300) ? normalH : (previous != null ? previous.Height : 880),
+                    HasPosition = (normalW >= 400 && normalH >= 300) || (previous != null && previous.HasPosition)
+                };
+
+                if (wp.showCmd == SwShowMinimized)
+                {
+                    if ((wp.flags & (int)WpfRestoreToMaximized) != 0)
+                    {
+                        next.Mode = "maximized";
+                    }
+                    return next;
+                }
+
+                RECT rect;
+                if (!GetWindowRect(hwnd, out rect)) return null;
+                int style = GetWindowLong(hwnd, GwlStyle);
+                Rectangle bounds = Screen.FromHandle(hwnd).Bounds;
+
+                bool isFullscreen =
+                    (style & WsCaption) == 0 &&
+                    rect.Left <= bounds.Left + 2 &&
+                    rect.Top <= bounds.Top + 2 &&
+                    rect.Right >= bounds.Right - 2 &&
+                    rect.Bottom >= bounds.Bottom - 2;
+
+                if (isFullscreen)
+                {
+                    next.Mode = "fullscreen";
+                }
+                else if (wp.showCmd == SwShowMaximized || IsZoomed(hwnd))
+                {
+                    next.Mode = "maximized";
+                }
+                else
+                {
+                    int w = rect.Right - rect.Left;
+                    int h = rect.Bottom - rect.Top;
+                    if (w >= 400 && h >= 300)
+                    {
+                        next.Mode = "normal";
+                        next.X = rect.Left;
+                        next.Y = rect.Top;
+                        next.Width = w;
+                        next.Height = h;
+                        next.HasPosition = true;
+                    }
+                }
+
+                return next;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static bool WindowStatesDiffer(WindowState a, WindowState b)
+        {
+            if (a == null && b == null) return false;
+            if (a == null || b == null) return true;
+            if (!string.Equals(a.Mode, b.Mode, StringComparison.Ordinal)) return true;
+            if (a.HasPosition != b.HasPosition) return true;
+            if (Math.Abs(a.Width - b.Width) >= 2 || Math.Abs(a.Height - b.Height) >= 2) return true;
+            if (a.HasPosition && (Math.Abs(a.X - b.X) >= 2 || Math.Abs(a.Y - b.Y) >= 2)) return true;
+            return false;
+        }
+
+        private static void MonitorAndPersistWindowState(Process appProc, WindowState initialSaved)
+        {
+            WindowState lastSaved = initialSaved;
+            bool appliedInitialMaximize = false;
+
+            while (!appProc.HasExited)
+            {
+                try
+                {
+                    IntPtr hwnd = FindBrowserWindowHandle(appProc);
+                    if (hwnd != IntPtr.Zero)
+                    {
+                        if (!appliedInitialMaximize)
+                        {
+                            appliedInitialMaximize = true;
+                            if (initialSaved != null && initialSaved.Mode == "maximized" && !IsZoomed(hwnd))
+                            {
+                                ShowWindow(hwnd, SwShowMaximized);
+                                Thread.Sleep(150);
+                            }
+                        }
+
+                        WindowState live = ReadLiveWindowState(hwnd, lastSaved);
+                        if (live != null && WindowStatesDiffer(live, lastSaved))
+                        {
+                            SaveWindowState(live);
+                            lastSaved = live;
+                        }
+                    }
+                }
+                catch
+                {
+                }
+
+                Thread.Sleep(400);
             }
         }
 
