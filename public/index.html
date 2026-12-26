@@ -212,17 +212,16 @@
       <section class="panel">
         <div class="panel-header">
           <h2 class="panel-title">🎨 Canvas</h2>
-          <span class="panel-hint" id="last-sync-time" data-i18n="statusSynced">Sincronizzato</span>
+          <div class="canvas-header-right">
+            <span class="panel-hint" id="last-sync-time" data-i18n="statusSynced">Sincronizzato</span>
+            <button type="button" id="btn-purge-settings" class="btn btn-glass btn-xs" title="Impostazioni Spurghi e Sprechi" data-i18n-title="btnPurgeSettingsTitle">
+              💧 <span data-i18n="btnPurgeSettings">Impostazioni Spurghi</span>
+            </button>
+          </div>
         </div>
 
         <div id="canvas-slots-grid" class="canvas-slots-grid">
           <!-- Populated dynamically -->
-        </div>
-
-        <div class="canvas-panel-footer">
-          <button type="button" id="btn-purge-settings" class="btn btn-glass btn-sm" title="Impostazioni Spurghi e Sprechi" data-i18n-title="btnPurgeSettingsTitle">
-            💧 <span data-i18n="btnPurgeSettings">Impostazioni Spurghi</span>
-          </button>
         </div>
       </section>
 
@@ -451,7 +450,7 @@
           </div>
           <label class="multi-spool-toggle" style="margin-bottom:0">
             <input type="checkbox" id="setting-start-purge-slot-change" checked />
-            <span data-i18n="labelStartPurgeOnlyOnChange">Applica solo quando il filamento iniziale cambia rispetto all'ultima stampa</span>
+            <span data-i18n="labelStartPurgeOnlyOnChange">Modalità intelligente: applica solo se cambia filamento o se la stampante è stata riavviata</span>
           </label>
         </div>
 

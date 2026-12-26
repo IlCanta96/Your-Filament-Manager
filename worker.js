@@ -295,6 +295,7 @@ export class FilamentStore {
           if (curObs && (!bodyObs || Number(curObs.observedAt || 0) > Number(bodyObs.observedAt || 0))) {
             body.lastObservedTrayState = curObs;
           }
+          body.lastPrinterBootAt = Math.max(Number(currentStored.lastPrinterBootAt || 0), Number(body.lastPrinterBootAt || 0));
         }
 
         if (storedChangedDuringSync && Array.isArray(currentStored.spools) && Array.isArray(body.spools)) {
@@ -375,6 +376,7 @@ export class FilamentStore {
           if (curObs && (!bodyObs || Number(curObs.observedAt || 0) > Number(bodyObs.observedAt || 0))) {
             body.lastObservedTrayState = curObs;
           }
+          body.lastPrinterBootAt = Math.max(Number(currentStored.lastPrinterBootAt || 0), Number(body.lastPrinterBootAt || 0));
           if (currentStored.fileMetaCache && typeof currentStored.fileMetaCache === "object") {
             const mergedMeta = { ...currentStored.fileMetaCache, ...(body.fileMetaCache || {}) };
             for (const [k, oldEntry] of Object.entries(currentStored.fileMetaCache)) {
@@ -733,6 +735,18 @@ function resolveLastSlotFromUsage(state, usageRes, snap) {
   return undefined;
 }
 
+function extractPrinterBootTimestamp(updateTimes) {
+  if (!updateTimes || typeof updateTimes !== "object") return 0;
+  const candidates = [
+    Number(updateTimes.canvas_info?.active_canvas_id || 0),
+    Number(updateTimes.canvas_info?.auto_refill || 0),
+    Number(updateTimes.extruder?.filament_detect_enable || 0),
+    Number(updateTimes.machine_status?.sub_status_reason_code || 0)
+  ].filter(t => t > 1e12);
+  if (candidates.length === 0) return 0;
+  return Math.min(...candidates);
+}
+
 function resolveStartPurgeForNewPrint(state, usageRes, snap, fileMeta, printTimestamp) {
   const ps = normalizePurgeSettings(state?.purgeSettings);
   if (!(ps.startPurgeGrams > 0)) return { grams: 0, spoolId: "" };
@@ -768,7 +782,9 @@ function resolveStartPurgeForNewPrint(state, usageRes, snap, fileMeta, printTime
           prevSlot = Number(prevSpool.slot);
         }
       }
-      if (prevSlot >= 1 && prevSlot <= 4 && Number(initialSpool.slot) === prevSlot) {
+      const bootAt = Number(state?.lastPrinterBootAt || 0);
+      const rebootedSincePrev = bootAt > 0 && bootAt > Number(prevEntry.timestamp || 0) + 15000 && (pTs <= 0 || bootAt <= pTs + 60000);
+      if (!rebootedSincePrev && prevSlot >= 1 && prevSlot <= 4 && Number(initialSpool.slot) === prevSlot) {
         return { grams: 0, spoolId: "" };
       }
     }
@@ -2165,6 +2181,12 @@ async function syncAccountWithElegooCloud(env, accountKey) {
     const ms = map.machine_status || {};
     const ps = map.print_status || {};
     const ci = map.canvas_info || {};
+
+    const bootAt = extractPrinterBootTimestamp(map?._updateTimes);
+    if (bootAt > Number(state.lastPrinterBootAt || 0)) {
+      state.lastPrinterBootAt = bootAt;
+      changed = true;
+    }
 
     const trayUpdateTime = Number(map?._updateTimes?.canvas_info?.active_tray_id || 0);
     let activeTrayZeroIdx = -2;

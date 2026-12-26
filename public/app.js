@@ -116,6 +116,18 @@ function resolveLastSlotFromUsage(usageRes, snap) {
   return undefined;
 }
 
+function extractPrinterBootTimestamp(updateTimes) {
+  if (!updateTimes || typeof updateTimes !== "object") return 0;
+  const candidates = [
+    Number(updateTimes.canvas_info?.active_canvas_id || 0),
+    Number(updateTimes.canvas_info?.auto_refill || 0),
+    Number(updateTimes.extruder?.filament_detect_enable || 0),
+    Number(updateTimes.machine_status?.sub_status_reason_code || 0)
+  ].filter(t => t > 1e12);
+  if (candidates.length === 0) return 0;
+  return Math.min(...candidates);
+}
+
 function resolveStartPurgeForNewPrint(usageRes, snap, fileMeta, printTimestamp) {
   const ps = normalizePurgeSettings(state.purgeSettings);
   if (!(ps.startPurgeGrams > 0)) return { grams: 0, spoolId: "" };
@@ -151,7 +163,9 @@ function resolveStartPurgeForNewPrint(usageRes, snap, fileMeta, printTimestamp) 
           prevSlot = Number(prevSpool.slot);
         }
       }
-      if (prevSlot >= 1 && prevSlot <= 4 && Number(initialSpool.slot) === prevSlot) {
+      const bootAt = Number(state.lastPrinterBootAt || 0);
+      const rebootedSincePrev = bootAt > 0 && bootAt > Number(prevEntry.timestamp || 0) + 15000 && (pTs <= 0 || bootAt <= pTs + 60000);
+      if (!rebootedSincePrev && prevSlot >= 1 && prevSlot <= 4 && Number(initialSpool.slot) === prevSlot) {
         return { grams: 0, spoolId: "" };
       }
     }
@@ -297,6 +311,7 @@ const state = {
   lastActiveSlotAt: 0,
   purgeSettings: { ...DEFAULT_PURGE_SETTINGS },
   lastObservedTrayState: null,
+  lastPrinterBootAt: 0,
   fileRecoveryBaselineMs: 0,
   updatedAt: 0,
   ui: {
@@ -462,7 +477,7 @@ const I18N = {
     modalPurgeSettingsTitle: "💧 Impostazioni Spurghi e Sprechi",
     labelStartPurgeGrams: "Spurgo automatico avvio stampa (Start G-code, g)",
     hintStartPurgeGrams: "Default 0,7 g (CC2 stock L200; es. 1,3 g se usi L400). Pesa sulla bilancia per calibrarlo. 0 = disattivato.",
-    labelStartPurgeOnlyOnChange: "Applica solo quando il filamento iniziale cambia rispetto all'ultima stampa",
+    labelStartPurgeOnlyOnChange: "Modalità intelligente: applica solo se cambia filamento o se la stampante è stata riavviata",
     labelAutoManualLoad: "Rileva automaticamente carichi/cambi filamento manuali da Cloud (-0,3 g fissi)",
     hintAutoManualLoad: "Quando cambi o carichi uno slot a stampante ferma, la CC2 estrude 0,3 g fissi.",
     labelDefaultManualPurge: "Valore predefinito spurgo manuale (g)",
@@ -618,7 +633,7 @@ const I18N = {
     modalPurgeSettingsTitle: "💧 Purge & Waste Settings",
     labelStartPurgeGrams: "Auto Start G-code purge (g)",
     hintStartPurgeGrams: "Default 0.7 g (stock CC2 L200; e.g. 1.3 g if using L400). Weigh on a scale to fine-tune. 0 = disabled.",
-    labelStartPurgeOnlyOnChange: "Apply only when initial filament changes vs previous print",
+    labelStartPurgeOnlyOnChange: "Smart mode: apply only when initial filament changes or printer was restarted",
     labelAutoManualLoad: "Auto-detect manual filament loads from Cloud (-0.3 g fixed)",
     hintAutoManualLoad: "When loading or swapping a slot while idle, the CC2 purges a fixed 0.3 g.",
     labelDefaultManualPurge: "Default quick manual purge (g)",
@@ -1412,6 +1427,7 @@ function mergePrintStates(primaryData, secondaryData) {
       merged.lastObservedTrayState = secondaryData.lastObservedTrayState;
     }
   }
+  merged.lastPrinterBootAt = Math.max(Number(merged.lastPrinterBootAt || 0), Number(secondaryData.lastPrinterBootAt || 0));
 
   if (Array.isArray(secondaryData.prints) && Array.isArray(merged.prints)) {
     for (const sp of secondaryData.prints) {
@@ -1488,6 +1504,7 @@ function applyLoadedDbData(data) {
       state.lastObservedTrayState = data.lastObservedTrayState;
     }
   }
+  state.lastPrinterBootAt = Math.max(Number(state.lastPrinterBootAt || 0), Number(data.lastPrinterBootAt || 0));
   if (Number(data.fileRecoveryBaselineMs || 0) > 0) {
     state.fileRecoveryBaselineMs = Number(state.fileRecoveryBaselineMs || 0) > 0
       ? Math.min(Number(state.fileRecoveryBaselineMs), Number(data.fileRecoveryBaselineMs))
@@ -1522,6 +1539,7 @@ function buildPersistentPayload(updatedAtMs = Date.now()) {
     lastActiveSlotAt: state.lastActiveSlotAt,
     purgeSettings: normalizePurgeSettings(state.purgeSettings),
     lastObservedTrayState: state.lastObservedTrayState || null,
+    lastPrinterBootAt: Number(state.lastPrinterBootAt || 0),
     fileRecoveryBaselineMs: state.fileRecoveryBaselineMs || 0,
     baseUpdatedAt: state.updatedAt || 0,
     updatedAt: updatedAtMs
@@ -1961,6 +1979,13 @@ function syncCanvasSlotsFromCloudReport(rawReportData) {
   const printStatus = unpacked.print_status;
   const canvasInfo = unpacked.canvas_info;
 
+  const bootAt = extractPrinterBootTimestamp(unpacked?._updateTimes);
+  let bootChanged = false;
+  if (bootAt > Number(state.lastPrinterBootAt || 0)) {
+    state.lastPrinterBootAt = bootAt;
+    bootChanged = true;
+  }
+
   const trayUpdateTime = Number(unpacked?._updateTimes?.canvas_info?.active_tray_id || 0);
   let activeTrayZeroIdx = -2;
   if (canvasInfo && canvasInfo.active_tray_id !== undefined && canvasInfo.active_tray_id !== "") {
@@ -2103,7 +2128,7 @@ function syncCanvasSlotsFromCloudReport(rawReportData) {
     isActivelyPrinting,
     rawState,
     now
-  });
+  }) || bootChanged;
 
   if (!canvasInfo) return trayLoadChanged;
 

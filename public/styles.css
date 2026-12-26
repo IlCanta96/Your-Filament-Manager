@@ -661,12 +661,12 @@ textarea:focus {
   padding: 7px 10px;
 }
 
-.canvas-panel-footer {
+.canvas-header-right {
   display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
   justify-content: flex-end;
-  margin-top: 12px;
-  padding-top: 10px;
-  border-top: 1px solid var(--border-subtle);
 }
 
 /* ========================================================================= */
