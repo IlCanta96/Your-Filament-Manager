@@ -27,6 +27,255 @@ const COLOR_NAMES_IT = {
 
 const DEFAULT_IGNORED_OLD_TASK_IDS = [];
 
+const DEFAULT_PURGE_SETTINGS = {
+  startPurgeGrams: 0.7,
+  startPurgeOnlyOnSlotChange: false,
+  autoManualLoadEnabled: true,
+  manualLoadPurgeGrams: 0.7,
+  defaultManualPurgeGrams: 1.0,
+  updatedAt: 0
+};
+
+function normalizePurgeSettings(raw) {
+  const src = raw && typeof raw === "object" ? raw : {};
+  const clamp = (v, min, max, fallback) => {
+    if (v === undefined || v === null) return fallback;
+    const str = String(v).trim().replace(",", ".");
+    if (str === "") return fallback;
+    const n = Number(str);
+    if (!Number.isFinite(n)) return fallback;
+    return round1(Math.max(min, Math.min(max, n)));
+  };
+  const defManual = clamp(src.defaultManualPurgeGrams, 0.1, 50, DEFAULT_PURGE_SETTINGS.defaultManualPurgeGrams);
+  return {
+    startPurgeGrams: src.startPurgeGrams === undefined
+      ? DEFAULT_PURGE_SETTINGS.startPurgeGrams
+      : clamp(src.startPurgeGrams, 0, 50, DEFAULT_PURGE_SETTINGS.startPurgeGrams),
+    startPurgeOnlyOnSlotChange: src.startPurgeOnlyOnSlotChange === undefined
+      ? DEFAULT_PURGE_SETTINGS.startPurgeOnlyOnSlotChange
+      : Boolean(src.startPurgeOnlyOnSlotChange),
+    autoManualLoadEnabled: src.autoManualLoadEnabled === undefined
+      ? DEFAULT_PURGE_SETTINGS.autoManualLoadEnabled
+      : Boolean(src.autoManualLoadEnabled),
+    manualLoadPurgeGrams: src.manualLoadPurgeGrams === undefined
+      ? DEFAULT_PURGE_SETTINGS.manualLoadPurgeGrams
+      : clamp(src.manualLoadPurgeGrams, 0, 50, DEFAULT_PURGE_SETTINGS.manualLoadPurgeGrams),
+    defaultManualPurgeGrams: defManual > 0 ? defManual : DEFAULT_PURGE_SETTINGS.defaultManualPurgeGrams,
+    updatedAt: Math.max(0, Number(src.updatedAt || 0) || 0)
+  };
+}
+
+function mergePurgeSettings(primary, secondary) {
+  const hasPrimary = Boolean(primary && typeof primary === "object");
+  const hasSecondary = Boolean(secondary && typeof secondary === "object");
+  if (!hasPrimary && !hasSecondary) return normalizePurgeSettings(DEFAULT_PURGE_SETTINGS);
+  if (!hasSecondary) return normalizePurgeSettings(primary);
+  if (!hasPrimary) return normalizePurgeSettings(secondary);
+  const p = normalizePurgeSettings(primary);
+  const s = normalizePurgeSettings(secondary);
+  return s.updatedAt > p.updatedAt ? s : p;
+}
+
+function resolveInitialSpoolForPrint(usageRes, snap, fileMeta) {
+  const spools = Array.isArray(state.spools) ? state.spools : [];
+  if (snap?.initialSlot >= 1 && snap.initialSlot <= 4) {
+    const byInit = spools.find(s => Number(s.slot) === Number(snap.initialSlot));
+    if (byInit) return byInit;
+  }
+  if (fileMeta && fileMeta.colorMap) {
+    try {
+      const cmap = typeof fileMeta.colorMap === "string" ? JSON.parse(fileMeta.colorMap) : fileMeta.colorMap;
+      if (Array.isArray(cmap) && cmap.length > 0) {
+        const tRaw = cmap[0]?.t;
+        if (tRaw !== undefined && Number(tRaw) >= 0 && Number(tRaw) <= 3) {
+          const byT = spools.find(s => Number(s.slot) === Number(tRaw) + 1);
+          if (byT) return byT;
+        }
+      }
+    } catch {}
+  }
+  if (usageRes?.spoolId) {
+    const byPrimary = spools.find(s => s.id === usageRes.spoolId);
+    if (byPrimary) return byPrimary;
+  }
+  if (Array.isArray(usageRes?.spoolUsages) && usageRes.spoolUsages.length > 0) {
+    const first = spools.find(s => s.id === usageRes.spoolUsages[0].spoolId);
+    if (first) return first;
+  }
+  return null;
+}
+
+function resolveLastSlotFromUsage(usageRes, snap) {
+  const spools = Array.isArray(state.spools) ? state.spools : [];
+  if (snap?.activeSlot >= 1 && snap.activeSlot <= 4) return Number(snap.activeSlot);
+  const primaryId = usageRes?.spoolId || (Array.isArray(usageRes?.spoolUsages) && usageRes.spoolUsages[0]?.spoolId) || "";
+  if (primaryId) {
+    const sp = spools.find(s => s.id === primaryId);
+    if (sp && sp.slot >= 1 && sp.slot <= 4) return Number(sp.slot);
+  }
+  return undefined;
+}
+
+function resolveStartPurgeForNewPrint(usageRes, snap, fileMeta, printTimestamp) {
+  const ps = normalizePurgeSettings(state.purgeSettings);
+  if (!(ps.startPurgeGrams > 0)) return { grams: 0, spoolId: "" };
+  const pTs = Number(printTimestamp || 0);
+  if (ps.updatedAt > 0 && pTs > 0 && pTs < ps.updatedAt - 60000) {
+    return { grams: 0, spoolId: "" };
+  }
+  const initialSpool = resolveInitialSpoolForPrint(usageRes, snap, fileMeta);
+  if (!initialSpool) return { grams: 0, spoolId: "" };
+
+  if (ps.startPurgeOnlyOnSlotChange) {
+    const cutoffTs = pTs > 0 ? pTs : Date.now();
+    let prevEntry = null;
+    for (const p of state.prints || []) {
+      if (!p) continue;
+      const ts = Number(p.timestamp || 0);
+      if (ts > 0 && ts < cutoffTs) {
+        if (!prevEntry || ts > Number(prevEntry.timestamp || 0)) {
+          prevEntry = p;
+        }
+      }
+    }
+    if (prevEntry) {
+      let prevSlot = Number(prevEntry.lastSlot || 0);
+      if (!(prevSlot >= 1 && prevSlot <= 4)) {
+        const spools = Array.isArray(state.spools) ? state.spools : [];
+        let prevSpoolId = prevEntry.spoolId || "";
+        if (Array.isArray(prevEntry.spoolUsages) && prevEntry.spoolUsages.length > 0) {
+          prevSpoolId = prevEntry.spoolUsages[prevEntry.spoolUsages.length - 1]?.spoolId || prevSpoolId;
+        }
+        const prevSpool = spools.find(s => s.id === prevSpoolId);
+        if (prevSpool && prevSpool.slot >= 1 && prevSpool.slot <= 4) {
+          prevSlot = Number(prevSpool.slot);
+        }
+      }
+      if (prevSlot >= 1 && prevSlot <= 4 && Number(initialSpool.slot) === prevSlot) {
+        return { grams: 0, spoolId: "" };
+      }
+    }
+  }
+
+  return { grams: ps.startPurgeGrams, spoolId: initialSpool.id };
+}
+
+function applyStartPurgeToUsageResult(usageRes, baseActualGrams, purgeInfo) {
+  const baseGrams = round1(Number(baseActualGrams || 0));
+  const baseUsages = Array.isArray(usageRes?.spoolUsages) && usageRes.spoolUsages.length > 0
+    ? usageRes.spoolUsages.map(u => ({ spoolId: String(u.spoolId), grams: round1(Number(u.grams || 0)) })).filter(u => u.spoolId && u.grams > 0)
+    : (usageRes?.spoolId && baseGrams > 0 ? [{ spoolId: String(usageRes.spoolId), grams: baseGrams }] : []);
+
+  const purgeGrams = round1(Number(purgeInfo?.grams || 0));
+  const purgeSpoolId = String(purgeInfo?.spoolId || "");
+  if (!(purgeGrams > 0) || !purgeSpoolId) {
+    return {
+      spoolId: usageRes?.spoolId || baseUsages[0]?.spoolId || "",
+      spoolUsages: baseUsages.length > 1 ? baseUsages : undefined,
+      finalActualGrams: baseGrams,
+      startPurgeGrams: 0,
+      startPurgeSpoolId: ""
+    };
+  }
+
+  const existing = baseUsages.find(u => u.spoolId === purgeSpoolId);
+  if (existing) {
+    existing.grams = round1(existing.grams + purgeGrams);
+  } else {
+    baseUsages.push({ spoolId: purgeSpoolId, grams: purgeGrams });
+  }
+  baseUsages.sort((a, b) => b.grams - a.grams);
+  const finalActualGrams = round1(baseUsages.reduce((a, u) => a + u.grams, 0));
+  return {
+    spoolId: baseUsages[0].spoolId,
+    spoolUsages: baseUsages.length > 1 ? baseUsages : undefined,
+    finalActualGrams,
+    startPurgeGrams: purgeGrams,
+    startPurgeSpoolId: purgeSpoolId
+  };
+}
+
+function detectIdleManualLoadPurge(opts = {}) {
+  const { activeTrayZeroIdx = -2, trayUpdateTime = 0, isActivelyPrinting = false, rawState = "", now = Date.now() } = opts;
+  if (!(activeTrayZeroIdx >= -1 && activeTrayZeroIdx <= 3)) return false;
+
+  const ps = normalizePurgeSettings(state.purgeSettings);
+  const prevObs = state.lastObservedTrayState && typeof state.lastObservedTrayState === "object"
+    ? state.lastObservedTrayState
+    : null;
+  const hasRecentActiveSnap = Object.values(state.liveSnapshotsByFile || {}).some(
+    s => s && !s.finalized && Number(s.lastPrintingAt || 0) > 0 && (now - Number(s.lastPrintingAt)) < 120000
+  );
+  const isGenuinelyIdle = !isActivelyPrinting && !ACTIVE_PRINT_STATES.has(rawState) && !hasRecentActiveSnap;
+  let changed = false;
+
+  if (
+    ps.autoManualLoadEnabled &&
+    ps.manualLoadPurgeGrams > 0 &&
+    isGenuinelyIdle &&
+    prevObs !== null &&
+    typeof prevObs.trayId === "number" &&
+    activeTrayZeroIdx >= 0 &&
+    activeTrayZeroIdx <= 3 &&
+    activeTrayZeroIdx !== prevObs.trayId &&
+    !(trayUpdateTime > 0 && ps.updatedAt > 0 && trayUpdateTime < ps.updatedAt - 60000)
+  ) {
+    const slotNum = activeTrayZeroIdx + 1;
+    const eventTs = trayUpdateTime > 0 ? trayUpdateTime : now;
+    const bucket = Math.floor(eventTs / 120000);
+    const cloudTaskId = `auto-load:slot${slotNum}:${bucket}`;
+    const manualDeleted = new Set((state.manuallyDeletedTaskIds || []).map(String));
+    const ignoredSet = new Set((state.ignoredCloudTaskIds || []).map(String));
+    const targetSpool = (state.spools || []).find(s => Number(s.slot) === slotNum);
+
+    if (targetSpool && !manualDeleted.has(cloudTaskId) && !ignoredSet.has(cloudTaskId)) {
+      const alreadyExists = (state.prints || []).some(p => {
+        if (!p) return false;
+        if (p.cloudTaskId === cloudTaskId) return true;
+        if (p.entryType === "purge" && p.purgeSource === "auto_load" && p.spoolId === targetSpool.id) {
+          return Math.abs(Number(p.timestamp || 0) - eventTs) <= 180000;
+        }
+        return false;
+      });
+      if (!alreadyExists) {
+        adjustSpoolsForPrintUsages(
+          state.spools,
+          [{ spoolId: targetSpool.id, grams: ps.manualLoadPurgeGrams }],
+          -1
+        );
+        state.prints = state.prints || [];
+        state.prints.unshift({
+          id: "purge-" + now + "-" + Math.random().toString(36).slice(2, 6),
+          cloudTaskId,
+          filename: t("autoLoadPurgeName", { slot: slotNum }),
+          entryType: "purge",
+          purgeSource: "auto_load",
+          status: 1,
+          spoolId: targetSpool.id,
+          lastSlot: slotNum,
+          totalEstimatedGrams: ps.manualLoadPurgeGrams,
+          progressPct: 100,
+          actualGrams: ps.manualLoadPurgeGrams,
+          gramsDeducted: true,
+          timestamp: eventTs
+        });
+        changed = true;
+      }
+    }
+  }
+
+  if (!prevObs || prevObs.trayId !== activeTrayZeroIdx) {
+    state.lastObservedTrayState = {
+      trayId: activeTrayZeroIdx,
+      updateTime: trayUpdateTime || prevObs?.updateTime || 0,
+      observedAt: now
+    };
+    changed = true;
+  }
+
+  return changed;
+}
+
 const state = {
   auth: {
     loggedIn: false,
@@ -46,6 +295,8 @@ const state = {
   manuallyDeletedTaskIds: [],
   lastActiveSlot: null,
   lastActiveSlotAt: 0,
+  purgeSettings: { ...DEFAULT_PURGE_SETTINGS },
+  lastObservedTrayState: null,
   fileRecoveryBaselineMs: 0,
   updatedAt: 0,
   ui: {
@@ -204,7 +455,37 @@ const I18N = {
     labelThemeCard: "Sfondo Card e Pannelli",
     btnThemeReset: "↺ Ripristina Default",
     btnDone: "Fatto",
-    toastThemeReset: "Colori UI ripristinati ai valori originali."
+    toastThemeReset: "Colori UI ripristinati ai valori originali.",
+    btnPurgeSettings: "Spurghi",
+    btnPurgeSettingsTitle: "Impostazioni Spurghi e Sprechi",
+    filterPurges: "💧 Spurghi",
+    modalPurgeSettingsTitle: "💧 Impostazioni Spurghi e Sprechi",
+    labelStartPurgeGrams: "Spurgo automatico avvio stampa (Start G-code, g)",
+    hintStartPurgeGrams: "Default 0,7 g (CC2 stock L200; es. 1,3 g se usi L400). Pesa sulla bilancia per calibrarlo. 0 = disattivato.",
+    labelStartPurgeOnlyOnChange: "Applica solo quando il filamento iniziale cambia rispetto all'ultima stampa",
+    labelAutoManualLoad: "Rileva automaticamente carichi/cambi filamento manuali da Cloud (a stampante ferma)",
+    labelManualLoadGrams: "Grammi per cambio filamento manuale rilevato (g)",
+    hintManualLoadGrams: "Scalati automaticamente quando carichi uno slot a stampante ferma.",
+    labelDefaultManualPurge: "Valore predefinito spurgo manuale (g)",
+    hintDefaultManualPurge: "Precompilato nel tasto rapido Spurgo manuale (sempre modificabile al volo).",
+    modalQuickPurgeTitle: "💧 Registra Spurgo Manuale",
+    labelQuickPurgePresets: "Scelte rapide",
+    labelQuickPurgeGrams: "Grammi di spurgo (g)",
+    labelQuickPurgeNote: "Nota (opzionale)",
+    placeholderQuickPurgeNote: "es. Spurgo manuale, cambio colore...",
+    btnRecordPurge: "💧 Registra Spurgo",
+    btnQuickPurge: "💧 Spurgo",
+    btnQuickPurgeTitle: "Registra spurgo manuale",
+    badgePurgeManual: "💧 Spurgo",
+    badgePurgeAuto: "💧 Spurgo auto",
+    autoLoadPurgeName: "Spurgo cambio filamento (Slot A{slot})",
+    manualPurgeDefaultName: "Spurgo manuale",
+    purgePreviewAfter: "Residuo dopo spurgo: <strong>{grams} g</strong>",
+    startPurgeTag: "💧 +{grams}g",
+    toastPurgeSettingsSaved: "Impostazioni spurghi salvate!",
+    toastPurgeRecorded: "Spurgo di {grams} g registrato!",
+    toastPurgeRemoved: "Spurgo rimosso e grammi riaccreditati.",
+    errInvalidPurgeGrams: "Inserisci un peso di spurgo maggiore di 0."
   },
   en: {
     brandSubtitle: "Canvas & Spools",
@@ -331,7 +612,37 @@ const I18N = {
     labelThemeCard: "Card & Panel Background",
     btnThemeReset: "↺ Reset Defaults",
     btnDone: "Done",
-    toastThemeReset: "UI colors reset to defaults."
+    toastThemeReset: "UI colors reset to defaults.",
+    btnPurgeSettings: "Purges",
+    btnPurgeSettingsTitle: "Purge & Waste Settings",
+    filterPurges: "💧 Purges",
+    modalPurgeSettingsTitle: "💧 Purge & Waste Settings",
+    labelStartPurgeGrams: "Auto Start G-code purge (g)",
+    hintStartPurgeGrams: "Default 0.7 g (stock CC2 L200; e.g. 1.3 g if using L400). Weigh on a scale to fine-tune. 0 = disabled.",
+    labelStartPurgeOnlyOnChange: "Apply only when initial filament changes vs previous print",
+    labelAutoManualLoad: "Auto-detect manual filament loads from Cloud (while idle)",
+    labelManualLoadGrams: "Grams per detected manual load (g)",
+    hintManualLoadGrams: "Automatically deducted when a slot is loaded while printer is idle.",
+    labelDefaultManualPurge: "Default quick manual purge (g)",
+    hintDefaultManualPurge: "Prefilled in the Quick Purge modal (always editable).",
+    modalQuickPurgeTitle: "💧 Log Manual Purge",
+    labelQuickPurgePresets: "Quick presets",
+    labelQuickPurgeGrams: "Purge weight (g)",
+    labelQuickPurgeNote: "Note (optional)",
+    placeholderQuickPurgeNote: "e.g. Manual purge, color swap...",
+    btnRecordPurge: "💧 Log Purge",
+    btnQuickPurge: "💧 Purge",
+    btnQuickPurgeTitle: "Log manual purge",
+    badgePurgeManual: "💧 Purge",
+    badgePurgeAuto: "💧 Auto purge",
+    autoLoadPurgeName: "Filament load purge (Slot A{slot})",
+    manualPurgeDefaultName: "Manual purge",
+    purgePreviewAfter: "Remaining after purge: <strong>{grams} g</strong>",
+    startPurgeTag: "💧 +{grams}g",
+    toastPurgeSettingsSaved: "Purge settings saved!",
+    toastPurgeRecorded: "Logged {grams} g purge!",
+    toastPurgeRemoved: "Purge removed and grams refunded.",
+    errInvalidPurgeGrams: "Enter a purge weight greater than 0."
   }
 };
 
@@ -1020,9 +1331,15 @@ function isAnyModalOpen() {
   const mSpool = document.getElementById("modal-spool");
   const mPrint = document.getElementById("modal-print");
   const mQr = document.getElementById("modal-mobile-qr");
+  const mPurge = document.getElementById("modal-purge-settings");
+  const mQuickPurge = document.getElementById("modal-quick-purge");
+  const mTheme = document.getElementById("modal-theme");
   return (mSpool && !mSpool.classList.contains("hidden")) ||
          (mPrint && !mPrint.classList.contains("hidden")) ||
-         (mQr && !mQr.classList.contains("hidden"));
+         (mQr && !mQr.classList.contains("hidden")) ||
+         (mPurge && !mPurge.classList.contains("hidden")) ||
+         (mQuickPurge && !mQuickPurge.classList.contains("hidden")) ||
+         (mTheme && !mTheme.classList.contains("hidden"));
 }
 
 function isSyntheticTaskId(id) {
@@ -1088,6 +1405,14 @@ function mergePrintStates(primaryData, secondaryData) {
     merged.fileRecoveryBaselineMs = Number(merged.fileRecoveryBaselineMs || 0) > 0
       ? Math.min(Number(merged.fileRecoveryBaselineMs), Number(secondaryData.fileRecoveryBaselineMs))
       : Number(secondaryData.fileRecoveryBaselineMs);
+  }
+
+  merged.purgeSettings = mergePurgeSettings(merged.purgeSettings, secondaryData.purgeSettings);
+  if (secondaryData.lastObservedTrayState && typeof secondaryData.lastObservedTrayState === "object") {
+    const curObs = merged.lastObservedTrayState;
+    if (!curObs || Number(secondaryData.lastObservedTrayState.observedAt || 0) > Number(curObs.observedAt || 0)) {
+      merged.lastObservedTrayState = secondaryData.lastObservedTrayState;
+    }
   }
 
   if (Array.isArray(secondaryData.prints) && Array.isArray(merged.prints)) {
@@ -1156,6 +1481,15 @@ function applyLoadedDbData(data) {
     state.lastActiveSlot = Number(data.lastActiveSlot);
     state.lastActiveSlotAt = Number(data.lastActiveSlotAt || 0);
   }
+  if (data.purgeSettings && typeof data.purgeSettings === "object") {
+    state.purgeSettings = mergePurgeSettings(state.purgeSettings, data.purgeSettings);
+  }
+  if (data.lastObservedTrayState && typeof data.lastObservedTrayState === "object") {
+    const curObs = state.lastObservedTrayState;
+    if (!curObs || Number(data.lastObservedTrayState.observedAt || 0) >= Number(curObs.observedAt || 0)) {
+      state.lastObservedTrayState = data.lastObservedTrayState;
+    }
+  }
   if (Number(data.fileRecoveryBaselineMs || 0) > 0) {
     state.fileRecoveryBaselineMs = Number(state.fileRecoveryBaselineMs || 0) > 0
       ? Math.min(Number(state.fileRecoveryBaselineMs), Number(data.fileRecoveryBaselineMs))
@@ -1188,6 +1522,8 @@ function buildPersistentPayload(updatedAtMs = Date.now()) {
     manuallyDeletedTaskIds: state.manuallyDeletedTaskIds,
     lastActiveSlot: state.lastActiveSlot,
     lastActiveSlotAt: state.lastActiveSlotAt,
+    purgeSettings: normalizePurgeSettings(state.purgeSettings),
+    lastObservedTrayState: state.lastObservedTrayState || null,
     fileRecoveryBaselineMs: state.fileRecoveryBaselineMs || 0,
     baseUpdatedAt: state.updatedAt || 0,
     updatedAt: updatedAtMs
@@ -1587,6 +1923,7 @@ function recordSnapshotEntry(snaps, key, prevSnap, params) {
       totalDuration: totalDuration > 0 ? totalDuration : Number(basePrev.totalDuration || 0),
       lastRemainingSec: nextRem || undefined,
       wasPaused: Boolean(basePrev.wasPaused || wasPaused),
+      initialSlot: basePrev.initialSlot || (activeSlot >= 1 && activeSlot <= 4 ? Number(activeSlot) : undefined),
       activeSlot: activeSlot || basePrev.activeSlot || undefined,
       slotDurations: Object.keys(slotDurations).length > 0 ? slotDurations : undefined,
       reachedComplete: Boolean(prog >= 100),
@@ -1626,7 +1963,8 @@ function syncCanvasSlotsFromCloudReport(rawReportData) {
   const printStatus = unpacked.print_status;
   const canvasInfo = unpacked.canvas_info;
 
-  let activeTrayZeroIdx = -1;
+  const trayUpdateTime = Number(unpacked?._updateTimes?.canvas_info?.active_tray_id || 0);
+  let activeTrayZeroIdx = -2;
   if (canvasInfo && canvasInfo.active_tray_id !== undefined && canvasInfo.active_tray_id !== "") {
     activeTrayZeroIdx = Number(canvasInfo.active_tray_id);
   }
@@ -1761,7 +2099,15 @@ function syncCanvasSlotsFromCloudReport(rawReportData) {
 
   ensureFourCanvasSlotsExist();
 
-  if (!canvasInfo) return;
+  const trayLoadChanged = detectIdleManualLoadPurge({
+    activeTrayZeroIdx,
+    trayUpdateTime,
+    isActivelyPrinting,
+    rawState,
+    now
+  });
+
+  if (!canvasInfo) return trayLoadChanged;
 
   let trays = [];
   if (Array.isArray(canvasInfo.canvas_list)) {
@@ -1774,11 +2120,11 @@ function syncCanvasSlotsFromCloudReport(rawReportData) {
     trays = canvasInfo.tray_list;
   }
 
-  if (trays.length === 0) return;
+  if (trays.length === 0) return trayLoadChanged;
 
   const isZeroIndexed = trays.some(t => Number(t.tray_id ?? t.trayId) === 0);
 
-  let canvasChanged = false;
+  let canvasChanged = trayLoadChanged;
 
   trays.forEach((tray, idx) => {
     const rawId = tray.tray_id ?? tray.trayId;
@@ -2018,7 +2364,7 @@ async function syncSlicerUploadsIntoFileMetaCache() {
     }
 
     for (const p of state.prints || []) {
-      if (!p || p.userEditedPrint || p.exactSlicerBreakdown || p.spoolManuallyEdited) continue;
+      if (!p || p.entryType === "purge" || p.userEditedPrint || p.exactSlicerBreakdown || p.spoolManuallyEdited) continue;
       const pKey = normalizeFileKey(p.filename);
       const candidates = uploadsByKey.get(pKey);
       if (!candidates || candidates.length === 0) continue;
@@ -2043,12 +2389,20 @@ async function syncSlicerUploadsIntoFileMetaCache() {
       );
       if (usageRes.exactSlicerBreakdown) {
         const oldUsages = p.gramsDeducted ? getPrintSpoolUsages(p) : [];
-        const nextActual = usageRes.exactTotalGrams > 0 ? usageRes.exactTotalGrams : Number(p.actualGrams || 0);
-        const newUsages = usageRes.spoolUsages || (usageRes.spoolId && nextActual > 0 ? [{ spoolId: usageRes.spoolId, grams: nextActual }] : []);
+        const baseExactGrams = usageRes.exactTotalGrams > 0 ? usageRes.exactTotalGrams : Number(p.actualGrams || 0);
+        const existingPurgeGrams = round1(Number(p.startPurgeGrams || 0));
+        const existingPurgeSpoolId = String(p.startPurgeSpoolId || usageRes.spoolId || "");
+        const applied = applyStartPurgeToUsageResult(
+          usageRes,
+          baseExactGrams,
+          existingPurgeGrams > 0 ? { grams: existingPurgeGrams, spoolId: existingPurgeSpoolId } : null
+        );
+        const nextActual = applied.finalActualGrams;
+        const newUsages = applied.spoolUsages || (applied.spoolId && nextActual > 0 ? [{ spoolId: applied.spoolId, grams: nextActual }] : []);
         adjustSpoolsForPrintUsages(state.spools, oldUsages, +1, { respectUserEditedAt: true, printTimestamp: p.timestamp });
         adjustSpoolsForPrintUsages(state.spools, newUsages, -1, { respectUserEditedAt: true, printTimestamp: p.timestamp });
-        p.spoolId = usageRes.spoolId;
-        if (usageRes.spoolUsages) p.spoolUsages = usageRes.spoolUsages;
+        p.spoolId = applied.spoolId;
+        if (applied.spoolUsages) p.spoolUsages = applied.spoolUsages;
         else delete p.spoolUsages;
         p.actualGrams = nextActual;
         p.exactSlicerBreakdown = true;
@@ -2368,7 +2722,7 @@ function reconcileExistingPrintsAndSpools() {
   // Self-heal snapshot prints falsely marked Completed (100%) when live snapshot proved significant remaining time
   const snapValues = Object.values(state.liveSnapshotsByFile || {});
   for (const p of state.prints || []) {
-    if (!p || p.userEditedPrint || !String(p.cloudTaskId || "").startsWith("snap:") || Number(p.status) !== 1) continue;
+    if (!p || p.entryType === "purge" || p.userEditedPrint || !String(p.cloudTaskId || "").startsWith("snap:") || Number(p.status) !== 1) continue;
     const matchedSnap = snapValues.find(s => s && typeof s === "object" && (
       (p.taskUuid && s.taskUuid && s.taskUuid === p.taskUuid) ||
       (s.sessionId && String(p.cloudTaskId).endsWith(":" + s.sessionId))
@@ -2382,25 +2736,40 @@ function reconcileExistingPrintsAndSpools() {
       const newPct = Math.round(snapProg);
       const fm = findCachedFileMeta(p.filename, p.filename, null);
       const baseGrams = Number(fm?.totalFilamentUsed ?? p.totalEstimatedGrams ?? p.actualGrams ?? 0);
-      const newActual = round1((baseGrams * newPct) / 100);
+      const newPrintGrams = round1((baseGrams * newPct) / 100);
+      const purgeGrams = round1(Number(p.startPurgeGrams || 0));
+      const purgeSpoolId = String(p.startPurgeSpoolId || p.spoolId || "");
       const prevActual = Number(p.actualGrams || 0);
+      const prevPrintGrams = Math.max(0, round1(prevActual - purgeGrams));
       const oldUsages = p.gramsDeducted ? getPrintSpoolUsages(p) : [];
+      const newActual = round1(newPrintGrams + purgeGrams);
       const refund = round1(prevActual - newActual);
       p.status = 3;
       p.progressPct = newPct;
-      p.actualGrams = newActual;
-      if (Array.isArray(p.spoolUsages) && p.spoolUsages.length > 0 && prevActual > 0) {
-        const scaled = p.spoolUsages.map(u => ({
-          spoolId: u.spoolId,
-          grams: round1((Number(u.grams || 0) * newActual) / prevActual)
-        }));
-        const sumScaled = round1(scaled.reduce((a, x) => a + x.grams, 0));
-        const diffScaled = round1(newActual - sumScaled);
-        if (diffScaled !== 0 && scaled[0]) {
-          scaled[0].grams = Math.max(0, round1(scaled[0].grams + diffScaled));
+      if (Array.isArray(p.spoolUsages) && p.spoolUsages.length > 0 && prevPrintGrams > 0) {
+        const baseScaled = p.spoolUsages.map(u => {
+          const baseU = u.spoolId === purgeSpoolId ? Math.max(0, Number(u.grams || 0) - purgeGrams) : Number(u.grams || 0);
+          return {
+            spoolId: u.spoolId,
+            grams: round1((baseU * newPrintGrams) / prevPrintGrams)
+          };
+        });
+        const sumScaled = round1(baseScaled.reduce((a, x) => a + x.grams, 0));
+        const diffScaled = round1(newPrintGrams - sumScaled);
+        if (diffScaled !== 0 && baseScaled[0]) {
+          baseScaled[0].grams = Math.max(0, round1(baseScaled[0].grams + diffScaled));
         }
-        p.spoolUsages = scaled.filter(u => u.grams > 0);
-        if (p.spoolUsages.length > 0) p.spoolId = p.spoolUsages[0].spoolId;
+        const applied = applyStartPurgeToUsageResult(
+          { spoolId: baseScaled[0]?.spoolId || p.spoolId, spoolUsages: baseScaled.filter(u => u.grams > 0) },
+          newPrintGrams,
+          purgeGrams > 0 ? { grams: purgeGrams, spoolId: purgeSpoolId } : null
+        );
+        p.actualGrams = applied.finalActualGrams;
+        p.spoolId = applied.spoolId;
+        if (applied.spoolUsages) p.spoolUsages = applied.spoolUsages;
+        else delete p.spoolUsages;
+      } else {
+        p.actualGrams = newActual;
       }
       if (p.gramsDeducted && refund > 0) {
         adjustSpoolsForPrintUsages(state.spools, oldUsages, +1);
@@ -2411,7 +2780,7 @@ function reconcileExistingPrintsAndSpools() {
   }
 
   for (const p of state.prints || []) {
-    if (!p || p.gramsDeducted) continue;
+    if (!p || p.entryType === "purge" || p.gramsDeducted) continue;
 
     const fileMeta = (!p.spoolManuallyEdited || Number(p.actualGrams || 0) <= 0)
       ? findCachedFileMeta(p.filename, p.filename, null)
@@ -2480,7 +2849,7 @@ async function recoverMissingPrintsFromSnapshots(sn, nowMs = Date.now()) {
   const manualDeleted = new Set((state.manuallyDeletedTaskIds || []).map(String));
   const ignoredSet = new Set((state.ignoredCloudTaskIds || []).map(String));
   const activeInfo = state._currentActivePrint || {};
-  const maxPrintTs = Math.max(0, ...(state.prints || []).map(p => Number(p?.timestamp || 0)));
+  const maxPrintTs = Math.max(0, ...(state.prints || []).filter(p => p && p.entryType !== "purge").map(p => Number(p?.timestamp || 0)));
 
   const groups = new Map();
   let snapshotsUpdated = false;
@@ -2535,6 +2904,7 @@ async function recoverMissingPrintsFromSnapshots(sn, nowMs = Date.now()) {
         totalDuration: 0,
         lastRemainingSec: 0,
         wasPaused: false,
+        initialSlot: null,
         activeSlot: null,
         slotDurations: {},
         lastActiveMs: 0,
@@ -2560,6 +2930,7 @@ async function recoverMissingPrintsFromSnapshots(sn, nowMs = Date.now()) {
     const remSec = Number(snap.lastRemainingSec || 0);
     if (remSec > 0) g.lastRemainingSec = g.lastRemainingSec ? Math.min(g.lastRemainingSec, remSec) : remSec;
     if (snap.wasPaused) g.wasPaused = true;
+    if (!g.initialSlot && snap.initialSlot >= 1 && snap.initialSlot <= 4) g.initialSlot = Number(snap.initialSlot);
     if (!g.activeSlot && snap.activeSlot >= 1 && snap.activeSlot <= 4) g.activeSlot = Number(snap.activeSlot);
     g.slotDurations = mergeSlotDurations(g.slotDurations, snap.slotDurations);
     g.lastActiveMs = Math.max(g.lastActiveMs, Number(snap.lastPrintingAt || snap.updatedAt || 0));
@@ -2611,7 +2982,7 @@ async function recoverMissingPrintsFromSnapshots(sn, nowMs = Date.now()) {
 
     const sessionStartAnchor = g.startedAtMs || g.sessionId || 0;
     const alreadyRecorded = (state.prints || []).some(p => {
-      if (!p) return false;
+      if (!p || p.entryType === "purge") return false;
       if (p.cloudTaskId === syntheticTaskId || p.snapshotTaskId === syntheticTaskId) return true;
       if (g.taskUuid && p.taskUuid && p.taskUuid === g.taskUuid) return true;
       if (g.taskUuid && p.taskUuid && p.taskUuid !== g.taskUuid) return false;
@@ -2708,19 +3079,25 @@ async function recoverMissingPrintsFromSnapshots(sn, nowMs = Date.now()) {
 
     const actualGrams = round1((totalFilamentUsedGrams * progressPct) / 100);
     const evHint = g.fileCreateTimeSec ? { file_create_time: g.fileCreateTimeSec } : null;
+    const printEndTs = endMs || g.lastActiveMs || nowMs;
+    const snapHint = { initialSlot: g.initialSlot, activeSlot: g.activeSlot, slotDurations: g.slotDurations };
     const usageRes = buildSpoolUsagesForPrint(
       actualGrams,
-      { activeSlot: g.activeSlot, slotDurations: g.slotDurations },
+      snapHint,
       fileMeta,
       g.baseFilename,
       evHint,
       progressPct
     );
-    const finalActualGrams = usageRes.exactSlicerBreakdown && usageRes.exactTotalGrams > 0
+    const baseFinalGrams = usageRes.exactSlicerBreakdown && usageRes.exactTotalGrams > 0
       ? usageRes.exactTotalGrams
       : actualGrams;
-    const spoolId = usageRes.spoolId;
-    const usagesToDeduct = usageRes.spoolUsages || (spoolId && finalActualGrams > 0 ? [{ spoolId, grams: finalActualGrams }] : []);
+    const purgeInfo = resolveStartPurgeForNewPrint(usageRes, snapHint, fileMeta, printEndTs);
+    const applied = applyStartPurgeToUsageResult(usageRes, baseFinalGrams, purgeInfo);
+    const finalActualGrams = applied.finalActualGrams;
+    const spoolId = applied.spoolId;
+    const lastSlot = resolveLastSlotFromUsage(applied, snapHint);
+    const usagesToDeduct = applied.spoolUsages || (spoolId && finalActualGrams > 0 ? [{ spoolId, grams: finalActualGrams }] : []);
     if (usagesToDeduct.length > 0) {
       adjustSpoolsForPrintUsages(state.spools, usagesToDeduct, -1);
     }
@@ -2733,14 +3110,16 @@ async function recoverMissingPrintsFromSnapshots(sn, nowMs = Date.now()) {
       filename: g.baseFilename,
       status: taskStatus,
       spoolId,
-      ...(usageRes.spoolUsages ? { spoolUsages: usageRes.spoolUsages } : {}),
+      ...(lastSlot ? { lastSlot } : {}),
+      ...(applied.spoolUsages ? { spoolUsages: applied.spoolUsages } : {}),
       ...(usageRes.exactSlicerBreakdown ? { exactSlicerBreakdown: true } : {}),
+      ...(applied.startPurgeGrams > 0 ? { startPurgeGrams: applied.startPurgeGrams, startPurgeSpoolId: applied.startPurgeSpoolId } : {}),
       totalEstimatedGrams: round1(totalFilamentUsedGrams),
       progressPct,
       actualGrams: finalActualGrams,
       gramsDeducted: true,
       estimatedFromTime: isEstimatedFromTime,
-      timestamp: endMs || g.lastActiveMs || nowMs
+      timestamp: printEndTs
     });
 
     markSnapshotsFinalized(snaps, g.keys);
@@ -2800,7 +3179,7 @@ function recoverMissedPrintsFromFileCache(nowMs = Date.now()) {
     if (st > 0) allStartTimestamps.push(st);
   }
   for (const p of state.prints || []) {
-    if (!p) continue;
+    if (!p || p.entryType === "purge") continue;
     const fm = findCachedFileMeta(p.filename, p.filename, null);
     const estSec = Number(fm?.printTime || parseSlicerTimeSecFromFilename(p.filename) || 0);
     const st = Number(p.timestamp || 0) - estSec * 1000;
@@ -2840,7 +3219,7 @@ function recoverMissedPrintsFromFileCache(nowMs = Date.now()) {
     if (hasMatchingSnap) continue;
 
     const hasMatchingPrint = (state.prints || []).some(p => {
-      if (!p) return false;
+      if (!p || p.entryType === "purge") return false;
       if (p.cloudTaskId === syntheticTaskId || p.snapshotTaskId === syntheticTaskId) return true;
       if (normalizeFileKey(p.filename) !== cand.fileKey) return false;
       const pTs = Number(p.timestamp || 0);
@@ -2884,10 +3263,15 @@ function recoverMissedPrintsFromFileCache(nowMs = Date.now()) {
     const actualGrams = round1((totalFilamentUsedGrams * progressPct) / 100);
     const slotUsed = resolveSlotForPrint(cand.entry, cand.baseFilename, { file_create_time: String(cand.createTimeSec) }) || 1;
     const targetSpool = state.spools.find(s => Number(s.slot) === Number(slotUsed)) || state.spools[0];
-    const spoolId = targetSpool ? targetSpool.id : "";
-
-    if (targetSpool && actualGrams > 0) {
-      targetSpool.remainingWeight = Math.max(0, round1(Number(targetSpool.remainingWeight || 0) - actualGrams));
+    const baseUsage = { spoolId: targetSpool ? targetSpool.id : "", spoolUsages: undefined };
+    const purgeInfo = resolveStartPurgeForNewPrint(baseUsage, null, cand.entry, endMs);
+    const applied = applyStartPurgeToUsageResult(baseUsage, actualGrams, purgeInfo);
+    const spoolId = applied.spoolId;
+    const finalActualGrams = applied.finalActualGrams;
+    const lastSlot = resolveLastSlotFromUsage(applied, null);
+    const usagesToDeduct = applied.spoolUsages || (spoolId && finalActualGrams > 0 ? [{ spoolId, grams: finalActualGrams }] : []);
+    if (usagesToDeduct.length > 0) {
+      adjustSpoolsForPrintUsages(state.spools, usagesToDeduct, -1);
     }
 
     state.prints.unshift({
@@ -2897,9 +3281,12 @@ function recoverMissedPrintsFromFileCache(nowMs = Date.now()) {
       filename: cand.baseFilename,
       status: taskStatus,
       spoolId,
+      ...(lastSlot ? { lastSlot } : {}),
+      ...(applied.spoolUsages ? { spoolUsages: applied.spoolUsages } : {}),
+      ...(applied.startPurgeGrams > 0 ? { startPurgeGrams: applied.startPurgeGrams, startPurgeSpoolId: applied.startPurgeSpoolId } : {}),
       totalEstimatedGrams: round1(totalFilamentUsedGrams),
       progressPct,
-      actualGrams,
+      actualGrams: finalActualGrams,
       gramsDeducted: true,
       estimatedFromTime: isEstimatedFromTime,
       timestamp: endMs
@@ -3148,7 +3535,7 @@ async function syncWithElegooCloud(showFeedback = false) {
       const fileKey = normalizeFileKey(baseFilename);
       const taskUuid = String(ev.task_id || "").trim();
       const existingSnapPrint = state.prints.find(p => {
-        if (!isSyntheticTaskId(p.cloudTaskId)) return false;
+        if (!p || p.entryType === "purge" || !isSyntheticTaskId(p.cloudTaskId)) return false;
         if (taskUuid && p.taskUuid && p.taskUuid === taskUuid) return true;
         if (taskUuid && p.taskUuid && p.taskUuid !== taskUuid) return false;
         if (String(p.cloudTaskId || "").startsWith("file:") && ev.file_create_time && String(p.cloudTaskId).endsWith(":" + ev.file_create_time)) {
@@ -3168,10 +3555,11 @@ async function syncWithElegooCloud(showFeedback = false) {
         if (!existingSnapPrint.userEditedPrint) {
           const prevActual = Number(existingSnapPrint.actualGrams || 0);
           const oldUsages = existingSnapPrint.gramsDeducted ? getPrintSpoolUsages(existingSnapPrint) : [];
+          const existingPurgeGrams = round1(Number(existingSnapPrint.startPurgeGrams || 0));
+          const existingPurgeSpoolId = String(existingSnapPrint.startPurgeSpoolId || existingSnapPrint.spoolId || spoolId || "");
           existingSnapPrint.status = taskStatus;
           existingSnapPrint.progressPct = progressPct;
           existingSnapPrint.totalEstimatedGrams = round1(totalFilamentUsedGrams);
-          existingSnapPrint.actualGrams = finalActualGrams;
           existingSnapPrint.estimatedFromTime = isEstimatedFromTime;
           existingSnapPrint.gramsDeducted = true;
           if (usageRes.exactSlicerBreakdown && !existingSnapPrint.spoolManuallyEdited) {
@@ -3179,36 +3567,49 @@ async function syncWithElegooCloud(showFeedback = false) {
           }
           let newUsages;
           if (existingSnapPrint.spoolManuallyEdited) {
+            const targetTotal = round1(finalActualGrams + existingPurgeGrams);
             if (Array.isArray(existingSnapPrint.spoolUsages) && existingSnapPrint.spoolUsages.length > 0 && prevActual > 0) {
               newUsages = existingSnapPrint.spoolUsages.map(u => ({
                 spoolId: u.spoolId,
-                grams: round1((Number(u.grams || 0) * finalActualGrams) / prevActual)
+                grams: round1((Number(u.grams || 0) * targetTotal) / prevActual)
               }));
               const sumS = round1(newUsages.reduce((a, x) => a + x.grams, 0));
-              const diffS = round1(finalActualGrams - sumS);
+              const diffS = round1(targetTotal - sumS);
               if (diffS !== 0 && newUsages[0]) newUsages[0].grams = Math.max(0, round1(newUsages[0].grams + diffS));
               existingSnapPrint.spoolUsages = newUsages.filter(u => u.grams > 0);
             } else {
               const spId = existingSnapPrint.spoolId || spoolId;
-              newUsages = spId && finalActualGrams > 0 ? [{ spoolId: spId, grams: finalActualGrams }] : [];
+              newUsages = spId && targetTotal > 0 ? [{ spoolId: spId, grams: targetTotal }] : [];
             }
+            existingSnapPrint.actualGrams = targetTotal;
           } else {
-            if (spoolId) existingSnapPrint.spoolId = spoolId;
-            if (usageRes.spoolUsages) {
-              existingSnapPrint.spoolUsages = usageRes.spoolUsages;
-              newUsages = usageRes.spoolUsages;
+            const applied = applyStartPurgeToUsageResult(
+              usageRes,
+              finalActualGrams,
+              existingPurgeGrams > 0 ? { grams: existingPurgeGrams, spoolId: existingPurgeSpoolId } : null
+            );
+            existingSnapPrint.actualGrams = applied.finalActualGrams;
+            if (applied.spoolId) existingSnapPrint.spoolId = applied.spoolId;
+            if (applied.spoolUsages) {
+              existingSnapPrint.spoolUsages = applied.spoolUsages;
+              newUsages = applied.spoolUsages;
             } else {
               delete existingSnapPrint.spoolUsages;
               const spId = existingSnapPrint.spoolId || spoolId;
-              newUsages = spId && finalActualGrams > 0 ? [{ spoolId: spId, grams: finalActualGrams }] : [];
+              newUsages = spId && applied.finalActualGrams > 0 ? [{ spoolId: spId, grams: applied.finalActualGrams }] : [];
             }
+            const lastSlot = resolveLastSlotFromUsage(applied, snapshot);
+            if (lastSlot) existingSnapPrint.lastSlot = lastSlot;
           }
           adjustSpoolsForPrintUsages(state.spools, oldUsages, +1);
           adjustSpoolsForPrintUsages(state.spools, newUsages, -1);
         }
         anyCloudStateChanged = true;
       } else {
-        const usagesToDeduct = usageRes.spoolUsages || (spoolId && finalActualGrams > 0 ? [{ spoolId, grams: finalActualGrams }] : []);
+        const purgeInfo = resolveStartPurgeForNewPrint(usageRes, snapshot, fileMeta, printTimestamp);
+        const applied = applyStartPurgeToUsageResult(usageRes, finalActualGrams, purgeInfo);
+        const lastSlot = resolveLastSlotFromUsage(applied, snapshot);
+        const usagesToDeduct = applied.spoolUsages || (applied.spoolId && applied.finalActualGrams > 0 ? [{ spoolId: applied.spoolId, grams: applied.finalActualGrams }] : []);
         if (usagesToDeduct.length > 0) {
           adjustSpoolsForPrintUsages(state.spools, usagesToDeduct, -1);
         }
@@ -3219,12 +3620,14 @@ async function syncWithElegooCloud(showFeedback = false) {
           taskUuid: taskUuid || undefined,
           filename: baseFilename,
           status: taskStatus,
-          spoolId,
-          ...(usageRes.spoolUsages ? { spoolUsages: usageRes.spoolUsages } : {}),
+          spoolId: applied.spoolId,
+          ...(lastSlot ? { lastSlot } : {}),
+          ...(applied.spoolUsages ? { spoolUsages: applied.spoolUsages } : {}),
           ...(usageRes.exactSlicerBreakdown ? { exactSlicerBreakdown: true } : {}),
+          ...(applied.startPurgeGrams > 0 ? { startPurgeGrams: applied.startPurgeGrams, startPurgeSpoolId: applied.startPurgeSpoolId } : {}),
           totalEstimatedGrams: round1(totalFilamentUsedGrams),
           progressPct,
-          actualGrams: finalActualGrams,
+          actualGrams: applied.finalActualGrams,
           gramsDeducted: true,
           estimatedFromTime: isEstimatedFromTime,
           timestamp: printTimestamp
@@ -3386,6 +3789,9 @@ function renderCanvasSlots() {
           <button type="button" class="btn btn-glass btn-xs" onclick="openEditSpoolModal('${spool.id}')">
             ${escapeHtml(t("btnEditWeightMat"))}
           </button>
+          <button type="button" class="btn btn-glass btn-xs btn-purge-quick" title="${escapeHtml(t("btnQuickPurgeTitle"))}" onclick="openQuickPurgeModal('${spool.id}')">
+            ${escapeHtml(t("btnQuickPurge"))}
+          </button>
         </div>
       </div>
     `;
@@ -3445,6 +3851,9 @@ function renderInventoryGrid() {
           </div>
 
           <div class="inv-actions">
+            <button type="button" class="btn btn-glass btn-xs" title="${escapeHtml(t("btnQuickPurgeTitle"))}" onclick="openQuickPurgeModal('${spool.id}')">
+              💧
+            </button>
             <button type="button" class="btn btn-glass btn-xs" onclick="openEditSpoolModal('${spool.id}')">
               ${escapeHtml(t("btnEditWeightMat"))}
             </button>
@@ -3467,8 +3876,9 @@ function renderHistoryList() {
 
   const hfilter = state.ui.historyFilter;
   const filtered = state.prints.filter(p => {
-    if (hfilter === "completed") return Number(p.status) === 1;
-    if (hfilter === "stopped") return Number(p.status) !== 1;
+    if (hfilter === "purges") return p.entryType === "purge";
+    if (hfilter === "completed") return p.entryType !== "purge" && Number(p.status) === 1;
+    if (hfilter === "stopped") return p.entryType !== "purge" && Number(p.status) !== 1;
     return true;
   });
 
@@ -3487,15 +3897,18 @@ function renderHistoryList() {
       const spool = state.spools.find(s => s.id === p.spoolId) || state.spools[0];
       const spoolName = spool ? spool.name : "Slot A1";
       const spoolColor = spool ? spool.color : "#00d2ff";
+      const isPurge = p.entryType === "purge";
       const isCompleted = Number(p.status) === 1;
       const isStopped = Number(p.status) === 3;
 
-      const rowClass = isCompleted ? "status-completed" : isStopped ? "status-stopped" : "status-error";
-      const statusBadge = isCompleted
-        ? `<span class="badge badge-success">${escapeHtml(t("badgeCompleted", { pct: p.progressPct }))}</span>`
-        : isStopped
-          ? `<span class="badge badge-warning">${escapeHtml(t("badgeStopped", { pct: p.progressPct }))}</span>`
-          : `<span class="badge badge-danger">${escapeHtml(t("badgeInterrupted", { pct: p.progressPct }))}</span>`;
+      const rowClass = isPurge ? "status-purge" : isCompleted ? "status-completed" : isStopped ? "status-stopped" : "status-error";
+      const statusBadge = isPurge
+        ? `<span class="badge badge-purge">${escapeHtml(p.purgeSource === "auto_load" ? t("badgePurgeAuto") : t("badgePurgeManual"))}</span>`
+        : isCompleted
+          ? `<span class="badge badge-success">${escapeHtml(t("badgeCompleted", { pct: p.progressPct }))}</span>`
+          : isStopped
+            ? `<span class="badge badge-warning">${escapeHtml(t("badgeStopped", { pct: p.progressPct }))}</span>`
+            : `<span class="badge badge-danger">${escapeHtml(t("badgeInterrupted", { pct: p.progressPct }))}</span>`;
 
       const dateStr = new Date(p.timestamp || Date.now()).toLocaleString(locale, {
         day: "2-digit",
@@ -3522,6 +3935,14 @@ function renderHistoryList() {
         : spoolName;
 
       const gramsText = `-${round1(p.actualGrams)} g`;
+      const startPurgeTagHtml = !isPurge && Number(p.startPurgeGrams || 0) > 0
+        ? `<span>•</span><span class="badge-start-purge">${escapeHtml(t("startPurgeTag", { grams: round1(p.startPurgeGrams) }))}</span>`
+        : "";
+      const editBtnHtml = isPurge
+        ? ""
+        : `<button type="button" class="btn btn-glass btn-xs" onclick="openEditPrintModal('${p.id}')">
+              ${escapeHtml(t("btnAdjustPrint"))}
+            </button>`;
 
       return `
         <div class="history-row ${rowClass}">
@@ -3533,6 +3954,7 @@ function renderHistoryList() {
                 ${statusBadge}
                 <span>•</span>
                 <span>${escapeHtml(spoolLabelText)}</span>
+                ${startPurgeTagHtml}
                 <span>•</span>
                 <span>${dateStr}</span>
               </div>
@@ -3541,9 +3963,7 @@ function renderHistoryList() {
 
           <div class="history-consumption-box">
             <span class="grams-deducted">${gramsText}</span>
-            <button type="button" class="btn btn-glass btn-xs" onclick="openEditPrintModal('${p.id}')">
-              ${escapeHtml(t("btnAdjustPrint"))}
-            </button>
+            ${editBtnHtml}
             <button type="button" class="btn btn-glass btn-danger-hover btn-xs" onclick="deletePrintRecord('${p.id}')">
               🗑️
             </button>
@@ -3732,14 +4152,49 @@ window.openEditPrintModal = function (printId = null) {
   modal.classList.remove("hidden");
 };
 
+window.openQuickPurgeModal = function (spoolId = "") {
+  const modal = document.getElementById("modal-quick-purge");
+  const spoolSelect = document.getElementById("quick-purge-spool");
+  const gramsInp = document.getElementById("quick-purge-grams");
+  const noteInp = document.getElementById("quick-purge-note");
+  if (!modal || !spoolSelect || !gramsInp) return;
+
+  const fallbackSpoolId = spoolId || state.spools.find(s => Number(s.slot) === 1)?.id || state.spools[0]?.id || "";
+  spoolSelect.innerHTML = buildSpoolOptionsHtml(fallbackSpoolId);
+  if (fallbackSpoolId) spoolSelect.value = fallbackSpoolId;
+
+  const ps = normalizePurgeSettings(state.purgeSettings);
+  gramsInp.value = ps.defaultManualPurgeGrams > 0 ? ps.defaultManualPurgeGrams : 1.0;
+  if (noteInp) noteInp.value = "";
+  updateQuickPurgePreview();
+  modal.classList.remove("hidden");
+};
+
+function updateQuickPurgePreview() {
+  const previewEl = document.getElementById("quick-purge-preview");
+  const spoolSelect = document.getElementById("quick-purge-spool");
+  const gramsInp = document.getElementById("quick-purge-grams");
+  if (!previewEl || !spoolSelect || !gramsInp) return;
+
+  const sp = state.spools.find(s => s.id === spoolSelect.value);
+  const g = Math.max(0, parseFloat(String(gramsInp.value || "0").replace(",", ".")) || 0);
+  if (!sp) {
+    previewEl.innerHTML = "";
+    return;
+  }
+  const after = Math.max(0, round1(Number(sp.remainingWeight || 0) - g));
+  previewEl.innerHTML = t("purgePreviewAfter", { grams: after });
+}
+
 window.deletePrintRecord = async function (printId) {
   const idx = state.prints.findIndex(p => p.id === printId);
   if (idx === -1) return;
   const p = state.prints[idx];
+  const isPurge = p.entryType === "purge";
 
   adjustSpoolsForPrintUsages(state.spools, getPrintSpoolUsages(p), +1);
 
-  if (p.cloudTaskId && !String(p.cloudTaskId).startsWith("manual-")) {
+  if (p.cloudTaskId && (isPurge || !String(p.cloudTaskId).startsWith("manual-"))) {
     state.manuallyDeletedTaskIds = state.manuallyDeletedTaskIds || [];
     for (const idToIgnore of [p.cloudTaskId, p.snapshotTaskId].filter(Boolean).map(String)) {
       if (!state.ignoredCloudTaskIds.includes(idToIgnore)) {
@@ -3754,7 +4209,7 @@ window.deletePrintRecord = async function (printId) {
   state.prints.splice(idx, 1);
   await savePersistentState();
   renderAll();
-  showToast(t("toastPrintRemoved"), "info");
+  showToast(isPurge ? t("toastPurgeRemoved") : t("toastPrintRemoved"), "info");
 };
 
 // ============================================================================
@@ -4349,6 +4804,91 @@ function bindEvents() {
     btnTheme.addEventListener("click", () => {
       syncThemeModalInputs(currentUiTheme);
       document.getElementById("modal-theme").classList.remove("hidden");
+    });
+  }
+
+  const btnPurgeSettings = document.getElementById("btn-purge-settings");
+  if (btnPurgeSettings) {
+    btnPurgeSettings.addEventListener("click", () => {
+      const ps = normalizePurgeSettings(state.purgeSettings);
+      document.getElementById("setting-start-purge-grams").value = ps.startPurgeGrams;
+      document.getElementById("setting-start-purge-slot-change").checked = Boolean(ps.startPurgeOnlyOnSlotChange);
+      document.getElementById("setting-auto-manual-load").checked = Boolean(ps.autoManualLoadEnabled);
+      document.getElementById("setting-manual-load-grams").value = ps.manualLoadPurgeGrams;
+      document.getElementById("setting-default-manual-purge").value = ps.defaultManualPurgeGrams;
+      document.getElementById("modal-purge-settings").classList.remove("hidden");
+    });
+  }
+
+  const formPurgeSettings = document.getElementById("form-purge-settings");
+  if (formPurgeSettings) {
+    formPurgeSettings.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      state.purgeSettings = normalizePurgeSettings({
+        startPurgeGrams: document.getElementById("setting-start-purge-grams").value,
+        startPurgeOnlyOnSlotChange: document.getElementById("setting-start-purge-slot-change").checked,
+        autoManualLoadEnabled: document.getElementById("setting-auto-manual-load").checked,
+        manualLoadPurgeGrams: document.getElementById("setting-manual-load-grams").value,
+        defaultManualPurgeGrams: document.getElementById("setting-default-manual-purge").value,
+        updatedAt: Date.now()
+      });
+      document.getElementById("modal-purge-settings").classList.add("hidden");
+      const saved = await savePersistentState();
+      if (saved) showToast(t("toastPurgeSettingsSaved"), "success");
+      else showToast(t("errSaveServer"), "error");
+    });
+  }
+
+  const quickPurgeSpool = document.getElementById("quick-purge-spool");
+  const quickPurgeGrams = document.getElementById("quick-purge-grams");
+  if (quickPurgeSpool) quickPurgeSpool.addEventListener("change", updateQuickPurgePreview);
+  if (quickPurgeGrams) quickPurgeGrams.addEventListener("input", updateQuickPurgePreview);
+  document.querySelectorAll(".purge-preset-btn").forEach(btn => {
+    btn.addEventListener("click", () => {
+      if (quickPurgeGrams) {
+        quickPurgeGrams.value = btn.dataset.grams || "1.0";
+        updateQuickPurgePreview();
+      }
+    });
+  });
+
+  const formQuickPurge = document.getElementById("form-quick-purge");
+  if (formQuickPurge) {
+    formQuickPurge.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const spoolId = document.getElementById("quick-purge-spool").value;
+      const grams = round1(parseFloat(String(document.getElementById("quick-purge-grams").value || "0").replace(",", ".")) || 0);
+      const note = String(document.getElementById("quick-purge-note").value || "").trim();
+      if (!spoolId || !(grams > 0)) {
+        showToast(t("errInvalidPurgeGrams"), "error");
+        return;
+      }
+      const targetSpool = state.spools.find(s => s.id === spoolId);
+      if (!targetSpool) return;
+      const now = Date.now();
+      const rand = Math.random().toString(36).slice(2, 6);
+      adjustSpoolsForPrintUsages(state.spools, [{ spoolId: targetSpool.id, grams }], -1);
+      state.prints.unshift({
+        id: "purge-" + now + "-" + rand,
+        cloudTaskId: "manual-purge-" + now + "-" + rand,
+        filename: note || t("manualPurgeDefaultName"),
+        entryType: "purge",
+        purgeSource: "manual",
+        status: 1,
+        spoolId: targetSpool.id,
+        ...(targetSpool.slot >= 1 && targetSpool.slot <= 4 ? { lastSlot: Number(targetSpool.slot) } : {}),
+        totalEstimatedGrams: grams,
+        progressPct: 100,
+        actualGrams: grams,
+        gramsDeducted: true,
+        timestamp: now
+      });
+      state.prints.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+      document.getElementById("modal-quick-purge").classList.add("hidden");
+      renderAll();
+      const saved = await savePersistentState();
+      if (saved) showToast(t("toastPurgeRecorded", { grams }), "success");
+      else showToast(t("errSaveServer"), "error");
     });
   }
 

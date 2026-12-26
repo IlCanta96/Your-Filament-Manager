@@ -192,6 +192,9 @@
           ☕ <span class="hide-xs" data-i18n="btnDonate">Offrimi un caffè</span>
         </a>
         <button type="button" id="btn-lang-toggle" class="btn btn-glass btn-sm lang-toggle-btn" title="Cambia lingua / Switch language">🌐 IT</button>
+        <button type="button" id="btn-purge-settings" class="btn btn-glass btn-sm" title="Impostazioni Spurghi" data-i18n-title="btnPurgeSettingsTitle">
+          💧 <span class="hide-xs" data-i18n="btnPurgeSettings">Spurghi</span>
+        </button>
         <button type="button" id="btn-theme-settings" class="btn btn-glass btn-sm" title="Personalizza Colori UI" data-i18n-title="btnThemeTitle">
           🎨 <span class="hide-xs" data-i18n="btnTheme">Colori UI</span>
         </button>
@@ -246,6 +249,7 @@
               <button type="button" class="filter-pill active" data-hfilter="all" data-i18n="filterAll">Tutte</button>
               <button type="button" class="filter-pill" data-hfilter="completed" data-i18n="filterCompleted">Completate</button>
               <button type="button" class="filter-pill" data-hfilter="stopped" data-i18n="filterStopped">Stoppate</button>
+              <button type="button" class="filter-pill" data-hfilter="purges" data-i18n="filterPurges">💧 Spurghi</button>
             </div>
           </div>
         </div>
@@ -423,6 +427,101 @@
         </p>
         <div id="mobile-qr-svg-wrap" class="qr-svg-container"></div>
       </div>
+    </div>
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- MODAL: IMPOSTAZIONI SPURGHI E SPRECHI                                 -->
+  <!-- ===================================================================== -->
+  <div id="modal-purge-settings" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 data-i18n="modalPurgeSettingsTitle">💧 Impostazioni Spurghi e Sprechi</h3>
+        <button type="button" class="modal-close" data-close="modal-purge-settings">✕</button>
+      </div>
+      <form id="form-purge-settings" class="modal-body">
+        <div class="purge-settings-section">
+          <div class="form-group">
+            <label for="setting-start-purge-grams" data-i18n="labelStartPurgeGrams">Spurgo automatico avvio stampa (Start G-code, g)</label>
+            <input type="number" id="setting-start-purge-grams" min="0" max="20" step="0.1" value="0.7" />
+            <p class="purge-hint" data-i18n="hintStartPurgeGrams">Default 0,7 g (CC2 stock L200; es. 1,3 g se usi L400). Pesa sulla bilancia per calibrarlo. 0 = disattivato.</p>
+          </div>
+          <label class="multi-spool-toggle" style="margin-bottom:0">
+            <input type="checkbox" id="setting-start-purge-slot-change" />
+            <span data-i18n="labelStartPurgeOnlyOnChange">Applica solo quando il filamento iniziale cambia rispetto all'ultima stampa</span>
+          </label>
+        </div>
+
+        <div class="purge-settings-section">
+          <label class="multi-spool-toggle">
+            <input type="checkbox" id="setting-auto-manual-load" checked />
+            <span data-i18n="labelAutoManualLoad">Rileva automaticamente carichi/cambi filamento manuali da Cloud (a stampante ferma)</span>
+          </label>
+          <div class="form-group" style="margin-bottom:0">
+            <label for="setting-manual-load-grams" data-i18n="labelManualLoadGrams">Grammi per cambio filamento manuale rilevato (g)</label>
+            <input type="number" id="setting-manual-load-grams" min="0" max="20" step="0.1" value="0.7" />
+            <p class="purge-hint" data-i18n="hintManualLoadGrams">Scalati automaticamente quando carichi uno slot a stampante ferma.</p>
+          </div>
+        </div>
+
+        <div class="purge-settings-section" style="margin-bottom:0">
+          <div class="form-group" style="margin-bottom:0">
+            <label for="setting-default-manual-purge" data-i18n="labelDefaultManualPurge">Valore predefinito spurgo manuale (g)</label>
+            <input type="number" id="setting-default-manual-purge" min="0.1" max="50" step="0.1" value="1.0" required />
+            <p class="purge-hint" data-i18n="hintDefaultManualPurge">Precompilato nel tasto rapido Spurgo manuale (sempre modificabile al volo).</p>
+          </div>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" class="btn btn-glass" data-close="modal-purge-settings" data-i18n="btnCancel">Annulla</button>
+          <button type="submit" class="btn btn-primary" data-i18n="btnSave">Salva</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- MODAL: REGISTRA SPURGO MANUALE RAPIDO                                 -->
+  <!-- ===================================================================== -->
+  <div id="modal-quick-purge" class="modal-backdrop hidden">
+    <div class="modal-card modal-sm">
+      <div class="modal-header">
+        <h3 data-i18n="modalQuickPurgeTitle">💧 Registra Spurgo Manuale</h3>
+        <button type="button" class="modal-close" data-close="modal-quick-purge">✕</button>
+      </div>
+      <form id="form-quick-purge" class="modal-body">
+        <div class="form-group">
+          <label for="quick-purge-spool" data-i18n="labelSpoolUsed">Bobina Usata</label>
+          <select id="quick-purge-spool" required></select>
+        </div>
+
+        <div class="form-group">
+          <label data-i18n="labelQuickPurgePresets">Scelte rapide</label>
+          <div class="purge-presets-row">
+            <button type="button" class="btn btn-glass btn-xs purge-preset-btn" data-grams="0.5">0.5 g</button>
+            <button type="button" class="btn btn-glass btn-xs purge-preset-btn" data-grams="1.0">1.0 g</button>
+            <button type="button" class="btn btn-glass btn-xs purge-preset-btn" data-grams="1.5">1.5 g</button>
+            <button type="button" class="btn btn-glass btn-xs purge-preset-btn" data-grams="2.0">2.0 g</button>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="quick-purge-grams" data-i18n="labelQuickPurgeGrams">Grammi di spurgo (g)</label>
+          <input type="number" id="quick-purge-grams" min="0.1" max="500" step="0.1" value="1.0" required />
+        </div>
+
+        <div class="form-group">
+          <label for="quick-purge-note" data-i18n="labelQuickPurgeNote">Nota (opzionale)</label>
+          <input type="text" id="quick-purge-note" placeholder="es. Spurgo manuale, cambio colore..." data-i18n-placeholder="placeholderQuickPurgeNote" maxlength="80" />
+        </div>
+
+        <div id="quick-purge-preview" class="purge-preview-box"></div>
+
+        <div class="modal-footer">
+          <button type="button" class="btn btn-glass" data-close="modal-quick-purge" data-i18n="btnCancel">Annulla</button>
+          <button type="submit" class="btn btn-primary" data-i18n="btnRecordPurge">💧 Registra Spurgo</button>
+        </div>
+      </form>
     </div>
   </div>
 

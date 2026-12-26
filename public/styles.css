@@ -651,8 +651,14 @@ textarea:focus {
 
 .slot-actions-row .btn {
   flex: 1;
-  padding: 7px 12px;
-  font-size: 0.82rem;
+  padding: 7px 8px;
+  font-size: 0.78rem;
+  white-space: nowrap;
+}
+
+.slot-actions-row .btn-purge-quick {
+  flex: 0 0 auto;
+  padding: 7px 10px;
 }
 
 /* ========================================================================= */
@@ -760,6 +766,63 @@ textarea:focus {
 .history-row.status-stopped { border-left: 3px solid var(--amber); }
 .history-row.status-completed { border-left: 3px solid var(--emerald); }
 .history-row.status-error { border-left: 3px solid var(--rose); }
+.history-row.status-purge { border-left: 3px solid var(--cyan); }
+
+.badge-purge {
+  background: rgba(var(--accent-rgb), 0.14);
+  color: var(--cyan);
+  border: 1px solid rgba(var(--accent-rgb), 0.35);
+}
+
+.badge-start-purge {
+  font-size: 0.72rem;
+  color: var(--cyan);
+  font-weight: 600;
+}
+
+.purge-settings-section {
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  padding: 12px;
+  margin-bottom: 12px;
+}
+
+.purge-hint {
+  font-size: 0.74rem;
+  color: var(--text-muted);
+  margin: 5px 0 0;
+  line-height: 1.38;
+}
+
+.purge-presets-row {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+}
+
+.purge-preset-btn {
+  font-family: 'JetBrains Mono', monospace;
+  font-weight: 700;
+  justify-content: center;
+  padding: 7px 6px;
+}
+
+.purge-preview-box {
+  background: rgba(var(--accent-rgb), 0.08);
+  border: 1px solid rgba(var(--accent-rgb), 0.25);
+  border-radius: var(--radius-sm);
+  padding: 9px 12px;
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+  text-align: center;
+  margin-top: 4px;
+}
+
+.purge-preview-box strong {
+  color: var(--cyan);
+  font-family: 'JetBrains Mono', monospace;
+}
 
 .history-main-info {
   display: flex;
