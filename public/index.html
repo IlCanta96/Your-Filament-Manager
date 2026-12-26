@@ -444,14 +444,19 @@
       <form id="form-purge-settings" class="modal-body">
         <div class="purge-settings-section">
           <div class="form-group">
-            <label for="setting-start-purge-grams" data-i18n="labelStartPurgeGrams">Spurgo automatico avvio stampa (Start G-code, g)</label>
-            <input type="number" id="setting-start-purge-grams" min="0" max="20" step="0.1" value="0.7" />
-            <p class="purge-hint" data-i18n="hintStartPurgeGrams">Default 0,7 g (CC2 stock L200; es. 1,3 g se usi L400). Pesa sulla bilancia per calibrarlo. 0 = disattivato.</p>
+            <label for="setting-start-purge-grams" data-i18n="labelStartPurgeGrams">Extra spurgo firmware quando spurga (+g)</label>
+            <input type="number" id="setting-start-purge-grams" min="0" max="20" step="0.1" value="0.4" />
+            <p class="purge-hint" data-i18n="hintStartPurgeGrams">Prime fisso CC2 non contato dallo slicer (circa 0,4 g sia per L200 sia per L400). 0 = disattivato.</p>
           </div>
-          <label class="multi-spool-toggle" style="margin-bottom:0">
+          <label class="multi-spool-toggle">
             <input type="checkbox" id="setting-start-purge-slot-change" checked />
-            <span data-i18n="labelStartPurgeOnlyOnChange">Modalità intelligente: applica solo se cambia filamento o se la stampante è stata riavviata</span>
+            <span data-i18n="labelStartPurgeOnlyOnChange">Modalità intelligente: compensa sia quando spurga sia quando salta lo spurgo</span>
           </label>
+          <div class="form-group" style="margin-bottom:0">
+            <label for="setting-skipped-purge-refund" data-i18n="labelSkippedPurgeRefund">Rimborso spurgo slicer se saltato (-g)</label>
+            <input type="number" id="setting-skipped-purge-refund" min="0" max="20" step="0.1" value="0.4" />
+            <p class="purge-hint" data-i18n="hintSkippedPurgeRefund">Quando stesso colore a stampante accesa (0 cacchette): 0,4 g stock L200, 1,0 g per L400. 0 = disattivato.</p>
+          </div>
         </div>
 
         <div class="purge-settings-section">

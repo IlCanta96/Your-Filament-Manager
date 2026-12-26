@@ -30,7 +30,8 @@ const DEFAULT_IGNORED_OLD_TASK_IDS = [];
 const FIXED_MANUAL_LOAD_PURGE_GRAMS = 0.3;
 
 const DEFAULT_PURGE_SETTINGS = {
-  startPurgeGrams: 0.7,
+  startPurgeGrams: 0.4,
+  skippedStartPurgeRefundGrams: 0.4,
   startPurgeOnlyOnSlotChange: true,
   autoManualLoadEnabled: true,
   manualLoadPurgeGrams: FIXED_MANUAL_LOAD_PURGE_GRAMS,
@@ -53,6 +54,9 @@ function normalizePurgeSettings(raw) {
     startPurgeGrams: src.startPurgeGrams === undefined
       ? DEFAULT_PURGE_SETTINGS.startPurgeGrams
       : clamp(src.startPurgeGrams, 0, 50, DEFAULT_PURGE_SETTINGS.startPurgeGrams),
+    skippedStartPurgeRefundGrams: src.skippedStartPurgeRefundGrams === undefined
+      ? DEFAULT_PURGE_SETTINGS.skippedStartPurgeRefundGrams
+      : clamp(src.skippedStartPurgeRefundGrams, 0, 50, DEFAULT_PURGE_SETTINGS.skippedStartPurgeRefundGrams),
     startPurgeOnlyOnSlotChange: src.startPurgeOnlyOnSlotChange === undefined
       ? DEFAULT_PURGE_SETTINGS.startPurgeOnlyOnSlotChange
       : Boolean(src.startPurgeOnlyOnSlotChange),
@@ -130,7 +134,7 @@ function extractPrinterBootTimestamp(updateTimes) {
 
 function resolveStartPurgeForNewPrint(usageRes, snap, fileMeta, printTimestamp) {
   const ps = normalizePurgeSettings(state.purgeSettings);
-  if (!(ps.startPurgeGrams > 0)) return { grams: 0, spoolId: "" };
+  if (!(ps.startPurgeGrams > 0) && !(ps.skippedStartPurgeRefundGrams > 0)) return { grams: 0, spoolId: "" };
   const pTs = Number(printTimestamp || 0);
   if (ps.updatedAt > 0 && pTs > 0 && pTs < ps.updatedAt - 60000) {
     return { grams: 0, spoolId: "" };
@@ -166,12 +170,14 @@ function resolveStartPurgeForNewPrint(usageRes, snap, fileMeta, printTimestamp) 
       const bootAt = Number(state.lastPrinterBootAt || 0);
       const rebootedSincePrev = bootAt > 0 && bootAt > Number(prevEntry.timestamp || 0) + 15000 && (pTs <= 0 || bootAt <= pTs + 60000);
       if (!rebootedSincePrev && prevSlot >= 1 && prevSlot <= 4 && Number(initialSpool.slot) === prevSlot) {
-        return { grams: 0, spoolId: "" };
+        return ps.skippedStartPurgeRefundGrams > 0
+          ? { grams: round1(-ps.skippedStartPurgeRefundGrams), spoolId: initialSpool.id }
+          : { grams: 0, spoolId: "" };
       }
     }
   }
 
-  return { grams: ps.startPurgeGrams, spoolId: initialSpool.id };
+  return ps.startPurgeGrams > 0 ? { grams: ps.startPurgeGrams, spoolId: initialSpool.id } : { grams: 0, spoolId: "" };
 }
 
 function applyStartPurgeToUsageResult(usageRes, baseActualGrams, purgeInfo) {
@@ -182,7 +188,7 @@ function applyStartPurgeToUsageResult(usageRes, baseActualGrams, purgeInfo) {
 
   const purgeGrams = round1(Number(purgeInfo?.grams || 0));
   const purgeSpoolId = String(purgeInfo?.spoolId || "");
-  if (!(purgeGrams > 0) || !purgeSpoolId) {
+  if (purgeGrams === 0 || !purgeSpoolId) {
     return {
       spoolId: usageRes?.spoolId || baseUsages[0]?.spoolId || "",
       spoolUsages: baseUsages.length > 1 ? baseUsages : undefined,
@@ -192,20 +198,33 @@ function applyStartPurgeToUsageResult(usageRes, baseActualGrams, purgeInfo) {
     };
   }
 
-  const existing = baseUsages.find(u => u.spoolId === purgeSpoolId);
-  if (existing) {
-    existing.grams = round1(existing.grams + purgeGrams);
+  let appliedDelta = 0;
+  if (purgeGrams > 0) {
+    const existing = baseUsages.find(u => u.spoolId === purgeSpoolId);
+    if (existing) {
+      existing.grams = round1(existing.grams + purgeGrams);
+    } else {
+      baseUsages.push({ spoolId: purgeSpoolId, grams: purgeGrams });
+    }
+    appliedDelta = purgeGrams;
   } else {
-    baseUsages.push({ spoolId: purgeSpoolId, grams: purgeGrams });
+    const target = baseUsages.find(u => u.spoolId === purgeSpoolId) || baseUsages[0];
+    if (target) {
+      const actualRefund = Math.min(Math.abs(purgeGrams), Math.max(0, round1(target.grams - 0.1)));
+      if (actualRefund > 0) {
+        target.grams = round1(target.grams - actualRefund);
+        appliedDelta = round1(-actualRefund);
+      }
+    }
   }
   baseUsages.sort((a, b) => b.grams - a.grams);
   const finalActualGrams = round1(baseUsages.reduce((a, u) => a + u.grams, 0));
   return {
-    spoolId: baseUsages[0].spoolId,
+    spoolId: baseUsages[0]?.spoolId || usageRes?.spoolId || "",
     spoolUsages: baseUsages.length > 1 ? baseUsages : undefined,
     finalActualGrams,
-    startPurgeGrams: purgeGrams,
-    startPurgeSpoolId: purgeSpoolId
+    startPurgeGrams: appliedDelta,
+    startPurgeSpoolId: appliedDelta !== 0 ? purgeSpoolId : ""
   };
 }
 
@@ -475,9 +494,11 @@ const I18N = {
     btnPurgeSettingsTitle: "Impostazioni Spurghi e Sprechi",
     filterPurges: "💧 Spurghi",
     modalPurgeSettingsTitle: "💧 Impostazioni Spurghi e Sprechi",
-    labelStartPurgeGrams: "Spurgo automatico avvio stampa (Start G-code, g)",
-    hintStartPurgeGrams: "Default 0,7 g (CC2 stock L200; es. 1,3 g se usi L400). Pesa sulla bilancia per calibrarlo. 0 = disattivato.",
-    labelStartPurgeOnlyOnChange: "Modalità intelligente: applica solo se cambia filamento o se la stampante è stata riavviata",
+    labelStartPurgeGrams: "Extra spurgo firmware quando spurga (+g)",
+    hintStartPurgeGrams: "Prime fisso CC2 non contato dallo slicer (circa 0,4 g sia per L200 sia per L400). 0 = disattivato.",
+    labelStartPurgeOnlyOnChange: "Modalità intelligente: compensa sia quando spurga sia quando salta lo spurgo",
+    labelSkippedPurgeRefund: "Rimborso spurgo slicer se saltato (-g)",
+    hintSkippedPurgeRefund: "Quando stesso colore a stampante accesa (0 cacchette): 0,4 g stock L200, 1,0 g per L400. 0 = disattivato.",
     labelAutoManualLoad: "Rileva automaticamente carichi/cambi filamento manuali da Cloud (-0,3 g fissi)",
     hintAutoManualLoad: "Quando cambi o carichi uno slot a stampante ferma, la CC2 estrude 0,3 g fissi.",
     labelDefaultManualPurge: "Valore predefinito spurgo manuale (g)",
@@ -495,7 +516,7 @@ const I18N = {
     autoLoadPurgeName: "Spurgo cambio filamento (Slot A{slot})",
     manualPurgeDefaultName: "Spurgo manuale",
     purgePreviewAfter: "Residuo dopo spurgo: <strong>{grams} g</strong>",
-    startPurgeTag: "💧 +{grams}g",
+    startPurgeTag: "💧 {grams}g",
     toastPurgeSettingsSaved: "Impostazioni spurghi salvate!",
     toastPurgeRecorded: "Spurgo di {grams} g registrato!",
     toastPurgeRemoved: "Spurgo rimosso e grammi riaccreditati.",
@@ -631,9 +652,11 @@ const I18N = {
     btnPurgeSettingsTitle: "Purge & Waste Settings",
     filterPurges: "💧 Purges",
     modalPurgeSettingsTitle: "💧 Purge & Waste Settings",
-    labelStartPurgeGrams: "Auto Start G-code purge (g)",
-    hintStartPurgeGrams: "Default 0.7 g (stock CC2 L200; e.g. 1.3 g if using L400). Weigh on a scale to fine-tune. 0 = disabled.",
-    labelStartPurgeOnlyOnChange: "Smart mode: apply only when initial filament changes or printer was restarted",
+    labelStartPurgeGrams: "Extra firmware prime when purging (+g)",
+    hintStartPurgeGrams: "Fixed CC2 prime not counted by slicer (~0.4 g for both L200 and L400). 0 = disabled.",
+    labelStartPurgeOnlyOnChange: "Smart mode: compensate both when purging and when skipping purge",
+    labelSkippedPurgeRefund: "Refund slicer purge when skipped (-g)",
+    hintSkippedPurgeRefund: "When same filament & printer stayed ON (0 poops): 0.4 g stock L200, 1.0 g for L400. 0 = disabled.",
     labelAutoManualLoad: "Auto-detect manual filament loads from Cloud (-0.3 g fixed)",
     hintAutoManualLoad: "When loading or swapping a slot while idle, the CC2 purges a fixed 0.3 g.",
     labelDefaultManualPurge: "Default quick manual purge (g)",
@@ -651,7 +674,7 @@ const I18N = {
     autoLoadPurgeName: "Filament load purge (Slot A{slot})",
     manualPurgeDefaultName: "Manual purge",
     purgePreviewAfter: "Remaining after purge: <strong>{grams} g</strong>",
-    startPurgeTag: "💧 +{grams}g",
+    startPurgeTag: "💧 {grams}g",
     toastPurgeSettingsSaved: "Purge settings saved!",
     toastPurgeRecorded: "Logged {grams} g purge!",
     toastPurgeRemoved: "Purge removed and grams refunded.",
@@ -2418,7 +2441,7 @@ async function syncSlicerUploadsIntoFileMetaCache() {
         const applied = applyStartPurgeToUsageResult(
           usageRes,
           baseExactGrams,
-          existingPurgeGrams > 0 ? { grams: existingPurgeGrams, spoolId: existingPurgeSpoolId } : null
+          existingPurgeGrams !== 0 ? { grams: existingPurgeGrams, spoolId: existingPurgeSpoolId } : null
         );
         const nextActual = applied.finalActualGrams;
         const newUsages = applied.spoolUsages || (applied.spoolId && nextActual > 0 ? [{ spoolId: applied.spoolId, grams: nextActual }] : []);
@@ -2765,7 +2788,7 @@ function reconcileExistingPrintsAndSpools() {
       const prevActual = Number(p.actualGrams || 0);
       const prevPrintGrams = Math.max(0, round1(prevActual - purgeGrams));
       const oldUsages = p.gramsDeducted ? getPrintSpoolUsages(p) : [];
-      const newActual = round1(newPrintGrams + purgeGrams);
+      const newActual = Math.max(0.1, round1(newPrintGrams + purgeGrams));
       const refund = round1(prevActual - newActual);
       p.status = 3;
       p.progressPct = newPct;
@@ -2785,7 +2808,7 @@ function reconcileExistingPrintsAndSpools() {
         const applied = applyStartPurgeToUsageResult(
           { spoolId: baseScaled[0]?.spoolId || p.spoolId, spoolUsages: baseScaled.filter(u => u.grams > 0) },
           newPrintGrams,
-          purgeGrams > 0 ? { grams: purgeGrams, spoolId: purgeSpoolId } : null
+          purgeGrams !== 0 ? { grams: purgeGrams, spoolId: purgeSpoolId } : null
         );
         p.actualGrams = applied.finalActualGrams;
         p.spoolId = applied.spoolId;
@@ -3136,7 +3159,7 @@ async function recoverMissingPrintsFromSnapshots(sn, nowMs = Date.now()) {
       ...(lastSlot ? { lastSlot } : {}),
       ...(applied.spoolUsages ? { spoolUsages: applied.spoolUsages } : {}),
       ...(usageRes.exactSlicerBreakdown ? { exactSlicerBreakdown: true } : {}),
-      ...(applied.startPurgeGrams > 0 ? { startPurgeGrams: applied.startPurgeGrams, startPurgeSpoolId: applied.startPurgeSpoolId } : {}),
+      ...(applied.startPurgeGrams !== 0 ? { startPurgeGrams: applied.startPurgeGrams, startPurgeSpoolId: applied.startPurgeSpoolId } : {}),
       totalEstimatedGrams: round1(totalFilamentUsedGrams),
       progressPct,
       actualGrams: finalActualGrams,
@@ -3306,7 +3329,7 @@ function recoverMissedPrintsFromFileCache(nowMs = Date.now()) {
       spoolId,
       ...(lastSlot ? { lastSlot } : {}),
       ...(applied.spoolUsages ? { spoolUsages: applied.spoolUsages } : {}),
-      ...(applied.startPurgeGrams > 0 ? { startPurgeGrams: applied.startPurgeGrams, startPurgeSpoolId: applied.startPurgeSpoolId } : {}),
+      ...(applied.startPurgeGrams !== 0 ? { startPurgeGrams: applied.startPurgeGrams, startPurgeSpoolId: applied.startPurgeSpoolId } : {}),
       totalEstimatedGrams: round1(totalFilamentUsedGrams),
       progressPct,
       actualGrams: finalActualGrams,
@@ -3590,7 +3613,7 @@ async function syncWithElegooCloud(showFeedback = false) {
           }
           let newUsages;
           if (existingSnapPrint.spoolManuallyEdited) {
-            const targetTotal = round1(finalActualGrams + existingPurgeGrams);
+            const targetTotal = Math.max(0.1, round1(finalActualGrams + existingPurgeGrams));
             if (Array.isArray(existingSnapPrint.spoolUsages) && existingSnapPrint.spoolUsages.length > 0 && prevActual > 0) {
               newUsages = existingSnapPrint.spoolUsages.map(u => ({
                 spoolId: u.spoolId,
@@ -3609,7 +3632,7 @@ async function syncWithElegooCloud(showFeedback = false) {
             const applied = applyStartPurgeToUsageResult(
               usageRes,
               finalActualGrams,
-              existingPurgeGrams > 0 ? { grams: existingPurgeGrams, spoolId: existingPurgeSpoolId } : null
+              existingPurgeGrams !== 0 ? { grams: existingPurgeGrams, spoolId: existingPurgeSpoolId } : null
             );
             existingSnapPrint.actualGrams = applied.finalActualGrams;
             if (applied.spoolId) existingSnapPrint.spoolId = applied.spoolId;
@@ -3647,7 +3670,7 @@ async function syncWithElegooCloud(showFeedback = false) {
           ...(lastSlot ? { lastSlot } : {}),
           ...(applied.spoolUsages ? { spoolUsages: applied.spoolUsages } : {}),
           ...(usageRes.exactSlicerBreakdown ? { exactSlicerBreakdown: true } : {}),
-          ...(applied.startPurgeGrams > 0 ? { startPurgeGrams: applied.startPurgeGrams, startPurgeSpoolId: applied.startPurgeSpoolId } : {}),
+          ...(applied.startPurgeGrams !== 0 ? { startPurgeGrams: applied.startPurgeGrams, startPurgeSpoolId: applied.startPurgeSpoolId } : {}),
           totalEstimatedGrams: round1(totalFilamentUsedGrams),
           progressPct,
           actualGrams: applied.finalActualGrams,
@@ -3958,8 +3981,10 @@ function renderHistoryList() {
         : spoolName;
 
       const gramsText = `-${round1(p.actualGrams)} g`;
-      const startPurgeTagHtml = !isPurge && Number(p.startPurgeGrams || 0) > 0
-        ? `<span>•</span><span class="badge-start-purge">${escapeHtml(t("startPurgeTag", { grams: round1(p.startPurgeGrams) }))}</span>`
+      const spVal = round1(Number(p.startPurgeGrams || 0));
+      const spLabel = spVal > 0 ? `+${spVal}` : `${spVal}`;
+      const startPurgeTagHtml = !isPurge && spVal !== 0
+        ? `<span>•</span><span class="badge-start-purge">${escapeHtml(t("startPurgeTag", { grams: spLabel }))}</span>`
         : "";
       const editBtnHtml = isPurge
         ? ""
@@ -4836,6 +4861,7 @@ function bindEvents() {
       const ps = normalizePurgeSettings(state.purgeSettings);
       document.getElementById("setting-start-purge-grams").value = ps.startPurgeGrams;
       document.getElementById("setting-start-purge-slot-change").checked = Boolean(ps.startPurgeOnlyOnSlotChange);
+      document.getElementById("setting-skipped-purge-refund").value = ps.skippedStartPurgeRefundGrams;
       document.getElementById("setting-auto-manual-load").checked = Boolean(ps.autoManualLoadEnabled);
       document.getElementById("setting-default-manual-purge").value = ps.defaultManualPurgeGrams;
       document.getElementById("modal-purge-settings").classList.remove("hidden");
@@ -4848,6 +4874,7 @@ function bindEvents() {
       e.preventDefault();
       state.purgeSettings = normalizePurgeSettings({
         startPurgeGrams: document.getElementById("setting-start-purge-grams").value,
+        skippedStartPurgeRefundGrams: document.getElementById("setting-skipped-purge-refund").value,
         startPurgeOnlyOnSlotChange: document.getElementById("setting-start-purge-slot-change").checked,
         autoManualLoadEnabled: document.getElementById("setting-auto-manual-load").checked,
         manualLoadPurgeGrams: FIXED_MANUAL_LOAD_PURGE_GRAMS,
