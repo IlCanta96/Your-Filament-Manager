@@ -464,6 +464,7 @@ const I18N = {
     badgeRemaining: "Residuo:",
     badgeOfWeight: "su {weight} g",
     emptyPrints: "Nessuna stampa registrata",
+    emptyPurges: "Nessuno spurgo registrato",
     badgeCompleted: "Completata ({pct}%)",
     badgeStopped: "Stoppata ({pct}%)",
     badgeInterrupted: "Interrotta ({pct}%)",
@@ -618,6 +619,7 @@ const I18N = {
     badgeRemaining: "Left:",
     badgeOfWeight: "of {weight} g",
     emptyPrints: "No prints recorded",
+    emptyPurges: "No purges recorded",
     badgeCompleted: "Completed ({pct}%)",
     badgeStopped: "Stopped ({pct}%)",
     badgeInterrupted: "Interrupted ({pct}%)",
@@ -3912,20 +3914,20 @@ function renderHistoryList() {
   const countBadge = document.getElementById("prints-count-badge");
   if (!listEl) return;
 
-  if (countBadge) countBadge.textContent = state.prints.length;
+  if (countBadge) countBadge.textContent = state.prints.filter(p => p.entryType !== "purge").length;
 
   const hfilter = state.ui.historyFilter;
   const filtered = state.prints.filter(p => {
     if (hfilter === "purges") return p.entryType === "purge";
     if (hfilter === "completed") return p.entryType !== "purge" && Number(p.status) === 1;
     if (hfilter === "stopped") return p.entryType !== "purge" && Number(p.status) !== 1;
-    return true;
+    return p.entryType !== "purge";
   });
 
   if (filtered.length === 0) {
     listEl.innerHTML = `
       <div style="text-align:center; padding: 18px; color: var(--text-muted); font-size: 0.85rem;">
-        ${escapeHtml(t("emptyPrints"))}
+        ${escapeHtml(hfilter === "purges" ? t("emptyPurges") : t("emptyPrints"))}
       </div>
     `;
     return;
