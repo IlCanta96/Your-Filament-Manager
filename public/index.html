@@ -433,46 +433,39 @@
   </div>
 
   <!-- ===================================================================== -->
-  <!-- MODAL: IMPOSTAZIONI SPURGHI E SPRECHI                                 -->
+  <!-- MODAL: IMPOSTAZIONI SPURGHI                                           -->
   <!-- ===================================================================== -->
   <div id="modal-purge-settings" class="modal-backdrop hidden">
-    <div class="modal-card">
+    <div class="modal-card modal-sm">
       <div class="modal-header">
-        <h3 data-i18n="modalPurgeSettingsTitle">💧 Impostazioni Spurghi e Sprechi</h3>
+        <h3 data-i18n="modalPurgeSettingsTitle">💧 Impostazioni Spurghi</h3>
         <button type="button" class="modal-close" data-close="modal-purge-settings">✕</button>
       </div>
       <form id="form-purge-settings" class="modal-body">
-        <div class="purge-settings-section">
-          <div class="form-group">
-            <label for="setting-start-purge-grams" data-i18n="labelStartPurgeGrams">Extra spurgo firmware quando spurga (+g)</label>
-            <input type="number" id="setting-start-purge-grams" min="0" max="20" step="0.1" value="0.4" />
-            <p class="purge-hint" data-i18n="hintStartPurgeGrams">Prime fisso CC2 non contato dallo slicer (circa 0,4 g sia per L200 sia per L400). 0 = disattivato.</p>
-          </div>
-          <label class="multi-spool-toggle">
-            <input type="checkbox" id="setting-start-purge-slot-change" checked />
-            <span data-i18n="labelStartPurgeOnlyOnChange">Modalità intelligente: compensa sia quando spurga sia quando salta lo spurgo</span>
-          </label>
-          <div class="form-group" style="margin-bottom:0">
-            <label for="setting-skipped-purge-refund" data-i18n="labelSkippedPurgeRefund">Rimborso spurgo slicer se saltato (-g)</label>
-            <input type="number" id="setting-skipped-purge-refund" min="0" max="20" step="0.1" value="0.4" />
-            <p class="purge-hint" data-i18n="hintSkippedPurgeRefund">Quando stesso colore a stampante accesa (0 cacchette): 0,4 g stock L200, 1,0 g per L400. 0 = disattivato.</p>
-          </div>
-        </div>
-
-        <div class="purge-settings-section">
-          <label class="multi-spool-toggle" style="margin-bottom:0">
-            <input type="checkbox" id="setting-auto-manual-load" checked />
-            <span data-i18n="labelAutoManualLoad">Rileva automaticamente carichi/cambi filamento manuali da Cloud (-0,3 g fissi)</span>
-          </label>
-          <p class="purge-hint" data-i18n="hintAutoManualLoad">Quando cambi o carichi uno slot a stampante ferma, la CC2 estrude 0,3 g fissi.</p>
-        </div>
-
         <div class="purge-settings-section" style="margin-bottom:0">
-          <div class="form-group" style="margin-bottom:0">
-            <label for="setting-default-manual-purge" data-i18n="labelDefaultManualPurge">Valore predefinito spurgo manuale (g)</label>
-            <input type="number" id="setting-default-manual-purge" min="0.1" max="50" step="0.1" value="1.0" required />
-            <p class="purge-hint" data-i18n="hintDefaultManualPurge">Precompilato nel tasto rapido Spurgo manuale (sempre modificabile al volo).</p>
+          <div class="purge-label-row">
+            <label for="setting-start-purge-l" data-i18n="labelStartPurgeL">Start G-code M6211 (parametro L)</label>
+            <button type="button" id="btn-purge-info-toggle" class="info-icon-btn" title="Come funziona" data-i18n-title="purgeInfoTitle" aria-label="Info">ⓘ</button>
           </div>
+
+          <div id="purge-info-box" class="purge-info-box hidden" data-i18n-html="purgeInfoHtml">
+            <strong>Compensazione intelligente sempre attiva:</strong><br>• <strong>Extra firmware (+0,4 g fissi)</strong>: aggiunto su cambio colore o riavvio stampante (prime meccanico CC2 non contato dallo slicer).<br>• <strong>Rimborso spurgo saltato (automatico da L)</strong>: se ristampi sullo stesso slot senza spegnere (0 cacchette), rimborsa i grammi contati a vuoto dallo slicer (es. -0,4 g per L200, -0,7 g per L300, -1,0 g per L400).<br>• <strong>Cambio filamento manuale (-0,2 g fissi)</strong>: rilevato automaticamente dal Cloud a stampante ferma.
+          </div>
+
+          <div class="purge-l-presets">
+            <button type="button" class="btn btn-glass btn-xs purge-l-btn" data-l="200">L200</button>
+            <button type="button" class="btn btn-glass btn-xs purge-l-btn" data-l="300">L300</button>
+            <button type="button" class="btn btn-glass btn-xs purge-l-btn" data-l="400">L400</button>
+            <button type="button" class="btn btn-glass btn-xs purge-l-btn" data-l="500">L500</button>
+            <button type="button" class="btn btn-glass btn-xs purge-l-btn" data-l="600">L600</button>
+          </div>
+
+          <div class="form-group" style="margin-top:10px; margin-bottom:0">
+            <input type="number" id="setting-start-purge-l" min="0" max="2000" step="50" value="200" required />
+            <p class="purge-hint" data-i18n="hintStartPurgeL">Stock CC2 = L200. Controlla il valore L nel tuo Start G-code su Elegoo Slicer.</p>
+          </div>
+
+          <div id="purge-l-summary" class="purge-preview-box" style="margin-top:12px"></div>
         </div>
 
         <div class="modal-footer">

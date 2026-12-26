@@ -27,11 +27,19 @@ const COLOR_NAMES_IT = {
 
 const DEFAULT_IGNORED_OLD_TASK_IDS = [];
 
-const FIXED_MANUAL_LOAD_PURGE_GRAMS = 0.3;
+const FIXED_MANUAL_LOAD_PURGE_GRAMS = 0.2;
+const FIXED_EXTRA_START_PURGE_GRAMS = 0.4;
+
+function computeSlicerStartPurgeRefundGrams(lValue) {
+  const l = Math.max(0, Math.min(2000, Math.round(Number(lValue) || 0)));
+  if (l <= 67) return 0;
+  return round1((l - 67) * 0.003);
+}
 
 const DEFAULT_PURGE_SETTINGS = {
-  startPurgeGrams: 0.4,
-  skippedStartPurgeRefundGrams: 0.4,
+  startPurgeL: 200,
+  startPurgeGrams: FIXED_EXTRA_START_PURGE_GRAMS,
+  skippedStartPurgeRefundGrams: computeSlicerStartPurgeRefundGrams(200),
   startPurgeOnlyOnSlotChange: true,
   autoManualLoadEnabled: true,
   manualLoadPurgeGrams: FIXED_MANUAL_LOAD_PURGE_GRAMS,
@@ -41,30 +49,24 @@ const DEFAULT_PURGE_SETTINGS = {
 
 function normalizePurgeSettings(raw) {
   const src = raw && typeof raw === "object" ? raw : {};
-  const clamp = (v, min, max, fallback) => {
-    if (v === undefined || v === null) return fallback;
-    const str = String(v).trim().replace(",", ".");
-    if (str === "") return fallback;
-    const n = Number(str);
-    if (!Number.isFinite(n)) return fallback;
-    return round1(Math.max(min, Math.min(max, n)));
-  };
-  const defManual = clamp(src.defaultManualPurgeGrams, 0.1, 50, DEFAULT_PURGE_SETTINGS.defaultManualPurgeGrams);
+  let startPurgeL = DEFAULT_PURGE_SETTINGS.startPurgeL;
+  if (src.startPurgeL !== undefined && src.startPurgeL !== null) {
+    const str = String(src.startPurgeL).trim().replace(",", ".");
+    if (str !== "") {
+      const n = Number(str);
+      if (Number.isFinite(n)) {
+        startPurgeL = Math.max(0, Math.min(2000, Math.round(n)));
+      }
+    }
+  }
   return {
-    startPurgeGrams: src.startPurgeGrams === undefined
-      ? DEFAULT_PURGE_SETTINGS.startPurgeGrams
-      : clamp(src.startPurgeGrams, 0, 50, DEFAULT_PURGE_SETTINGS.startPurgeGrams),
-    skippedStartPurgeRefundGrams: src.skippedStartPurgeRefundGrams === undefined
-      ? DEFAULT_PURGE_SETTINGS.skippedStartPurgeRefundGrams
-      : clamp(src.skippedStartPurgeRefundGrams, 0, 50, DEFAULT_PURGE_SETTINGS.skippedStartPurgeRefundGrams),
-    startPurgeOnlyOnSlotChange: src.startPurgeOnlyOnSlotChange === undefined
-      ? DEFAULT_PURGE_SETTINGS.startPurgeOnlyOnSlotChange
-      : Boolean(src.startPurgeOnlyOnSlotChange),
-    autoManualLoadEnabled: src.autoManualLoadEnabled === undefined
-      ? DEFAULT_PURGE_SETTINGS.autoManualLoadEnabled
-      : Boolean(src.autoManualLoadEnabled),
+    startPurgeL,
+    startPurgeGrams: FIXED_EXTRA_START_PURGE_GRAMS,
+    skippedStartPurgeRefundGrams: computeSlicerStartPurgeRefundGrams(startPurgeL),
+    startPurgeOnlyOnSlotChange: true,
+    autoManualLoadEnabled: true,
     manualLoadPurgeGrams: FIXED_MANUAL_LOAD_PURGE_GRAMS,
-    defaultManualPurgeGrams: defManual > 0 ? defManual : DEFAULT_PURGE_SETTINGS.defaultManualPurgeGrams,
+    defaultManualPurgeGrams: 1.0,
     updatedAt: Math.max(0, Number(src.updatedAt || 0) || 0)
   };
 }
@@ -493,16 +495,12 @@ const I18N = {
     btnPurgeSettings: "Impostazioni Spurghi",
     btnPurgeSettingsTitle: "Impostazioni Spurghi e Sprechi",
     filterPurges: "💧 Spurghi",
-    modalPurgeSettingsTitle: "💧 Impostazioni Spurghi e Sprechi",
-    labelStartPurgeGrams: "Extra spurgo firmware quando spurga (+g)",
-    hintStartPurgeGrams: "Prime fisso CC2 non contato dallo slicer (circa 0,4 g sia per L200 sia per L400). 0 = disattivato.",
-    labelStartPurgeOnlyOnChange: "Modalità intelligente: compensa sia quando spurga sia quando salta lo spurgo",
-    labelSkippedPurgeRefund: "Rimborso spurgo slicer se saltato (-g)",
-    hintSkippedPurgeRefund: "Quando stesso colore a stampante accesa (0 cacchette): 0,4 g stock L200, 1,0 g per L400. 0 = disattivato.",
-    labelAutoManualLoad: "Rileva automaticamente carichi/cambi filamento manuali da Cloud (-0,3 g fissi)",
-    hintAutoManualLoad: "Quando cambi o carichi uno slot a stampante ferma, la CC2 estrude 0,3 g fissi.",
-    labelDefaultManualPurge: "Valore predefinito spurgo manuale (g)",
-    hintDefaultManualPurge: "Precompilato nel tasto rapido Spurgo manuale (sempre modificabile al volo).",
+    modalPurgeSettingsTitle: "💧 Impostazioni Spurghi",
+    labelStartPurgeL: "Start G-code M6211 (parametro L)",
+    hintStartPurgeL: "Stock CC2 = L200. Controlla il valore L nel tuo Start G-code su Elegoo Slicer.",
+    purgeLSummary: "Rimborso automatico se spurgo saltato: <strong>-{grams} g</strong>",
+    purgeInfoTitle: "Come funziona la compensazione automatica",
+    purgeInfoHtml: "<strong>Compensazione intelligente sempre attiva:</strong><br>• <strong>Extra firmware (+0,4 g fissi)</strong>: aggiunto su cambio colore o riavvio stampante (prime meccanico CC2 non contato dallo slicer).<br>• <strong>Rimborso spurgo saltato (automatico da L)</strong>: se ristampi sullo stesso slot senza spegnere (0 cacchette), rimborsa i grammi contati a vuoto dallo slicer (es. -0,4 g per L200, -0,7 g per L300, -1,0 g per L400).<br>• <strong>Cambio filamento manuale (-0,2 g fissi)</strong>: rilevato automaticamente dal Cloud a stampante ferma.",
     modalQuickPurgeTitle: "💧 Registra Spurgo Manuale",
     labelQuickPurgePresets: "Scelte rapide",
     labelQuickPurgeGrams: "Grammi di spurgo (g)",
@@ -651,16 +649,12 @@ const I18N = {
     btnPurgeSettings: "Purge Settings",
     btnPurgeSettingsTitle: "Purge & Waste Settings",
     filterPurges: "💧 Purges",
-    modalPurgeSettingsTitle: "💧 Purge & Waste Settings",
-    labelStartPurgeGrams: "Extra firmware prime when purging (+g)",
-    hintStartPurgeGrams: "Fixed CC2 prime not counted by slicer (~0.4 g for both L200 and L400). 0 = disabled.",
-    labelStartPurgeOnlyOnChange: "Smart mode: compensate both when purging and when skipping purge",
-    labelSkippedPurgeRefund: "Refund slicer purge when skipped (-g)",
-    hintSkippedPurgeRefund: "When same filament & printer stayed ON (0 poops): 0.4 g stock L200, 1.0 g for L400. 0 = disabled.",
-    labelAutoManualLoad: "Auto-detect manual filament loads from Cloud (-0.3 g fixed)",
-    hintAutoManualLoad: "When loading or swapping a slot while idle, the CC2 purges a fixed 0.3 g.",
-    labelDefaultManualPurge: "Default quick manual purge (g)",
-    hintDefaultManualPurge: "Prefilled in the Quick Purge modal (always editable).",
+    modalPurgeSettingsTitle: "💧 Purge Settings",
+    labelStartPurgeL: "Start G-code M6211 (L parameter)",
+    hintStartPurgeL: "Stock CC2 = L200. Check the L value in your Elegoo Slicer Start G-code.",
+    purgeLSummary: "Auto-refund when purge is skipped: <strong>-{grams} g</strong>",
+    purgeInfoTitle: "How automatic compensation works",
+    purgeInfoHtml: "<strong>Smart compensation is always active:</strong><br>• <strong>Extra firmware prime (+0.4 g fixed)</strong>: added on filament swap or printer restart (CC2 mechanical prime not counted by the slicer).<br>• <strong>Skipped purge refund (auto from L)</strong>: when reprinting on the same slot without restarting (0 poops), refunds what the slicer overcounted (e.g. -0.4 g for L200, -0.7 g for L300, -1.0 g for L400).<br>• <strong>Manual filament load (-0.2 g fixed)</strong>: auto-detected from Cloud while idle.",
     modalQuickPurgeTitle: "💧 Log Manual Purge",
     labelQuickPurgePresets: "Quick presets",
     labelQuickPurgeGrams: "Purge weight (g)",
@@ -4855,30 +4849,60 @@ function bindEvents() {
     });
   }
 
+  const updatePurgeLControls = (rawL) => {
+    const lVal = Math.max(0, Math.min(2000, Math.round(Number(rawL) || 0)));
+    const refund = computeSlicerStartPurgeRefundGrams(lVal);
+    const summaryEl = document.getElementById("purge-l-summary");
+    if (summaryEl) {
+      summaryEl.innerHTML = t("purgeLSummary", { grams: refund });
+    }
+    document.querySelectorAll(".purge-l-btn").forEach(btn => {
+      btn.classList.toggle("active", Number(btn.dataset.l) === lVal);
+    });
+  };
+
   const btnPurgeSettings = document.getElementById("btn-purge-settings");
   if (btnPurgeSettings) {
     btnPurgeSettings.addEventListener("click", () => {
       const ps = normalizePurgeSettings(state.purgeSettings);
-      document.getElementById("setting-start-purge-grams").value = ps.startPurgeGrams;
-      document.getElementById("setting-start-purge-slot-change").checked = Boolean(ps.startPurgeOnlyOnSlotChange);
-      document.getElementById("setting-skipped-purge-refund").value = ps.skippedStartPurgeRefundGrams;
-      document.getElementById("setting-auto-manual-load").checked = Boolean(ps.autoManualLoadEnabled);
-      document.getElementById("setting-default-manual-purge").value = ps.defaultManualPurgeGrams;
+      const lInp = document.getElementById("setting-start-purge-l");
+      if (lInp) lInp.value = ps.startPurgeL;
+      const infoBox = document.getElementById("purge-info-box");
+      if (infoBox) infoBox.classList.add("hidden");
+      updatePurgeLControls(ps.startPurgeL);
       document.getElementById("modal-purge-settings").classList.remove("hidden");
     });
   }
+
+  const btnPurgeInfoToggle = document.getElementById("btn-purge-info-toggle");
+  if (btnPurgeInfoToggle) {
+    btnPurgeInfoToggle.addEventListener("click", () => {
+      const infoBox = document.getElementById("purge-info-box");
+      if (infoBox) infoBox.classList.toggle("hidden");
+    });
+  }
+
+  const startPurgeLInp = document.getElementById("setting-start-purge-l");
+  if (startPurgeLInp) {
+    startPurgeLInp.addEventListener("input", () => {
+      updatePurgeLControls(startPurgeLInp.value);
+    });
+  }
+
+  document.querySelectorAll(".purge-l-btn").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const val = btn.dataset.l || "200";
+      if (startPurgeLInp) startPurgeLInp.value = val;
+      updatePurgeLControls(val);
+    });
+  });
 
   const formPurgeSettings = document.getElementById("form-purge-settings");
   if (formPurgeSettings) {
     formPurgeSettings.addEventListener("submit", async (e) => {
       e.preventDefault();
       state.purgeSettings = normalizePurgeSettings({
-        startPurgeGrams: document.getElementById("setting-start-purge-grams").value,
-        skippedStartPurgeRefundGrams: document.getElementById("setting-skipped-purge-refund").value,
-        startPurgeOnlyOnSlotChange: document.getElementById("setting-start-purge-slot-change").checked,
-        autoManualLoadEnabled: document.getElementById("setting-auto-manual-load").checked,
-        manualLoadPurgeGrams: FIXED_MANUAL_LOAD_PURGE_GRAMS,
-        defaultManualPurgeGrams: document.getElementById("setting-default-manual-purge").value,
+        startPurgeL: document.getElementById("setting-start-purge-l").value,
         updatedAt: Date.now()
       });
       document.getElementById("modal-purge-settings").classList.add("hidden");

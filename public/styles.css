@@ -803,6 +803,77 @@ textarea:focus {
   line-height: 1.38;
 }
 
+.purge-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.purge-label-row label {
+  margin: 0;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.info-icon-btn {
+  background: rgba(var(--accent-rgb), 0.14);
+  border: 1px solid rgba(var(--accent-rgb), 0.35);
+  color: var(--cyan);
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  font-size: 0.82rem;
+  font-weight: 700;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  padding: 0;
+}
+
+.info-icon-btn:hover {
+  background: rgba(var(--accent-rgb), 0.25);
+}
+
+.purge-info-box {
+  background: rgba(var(--accent-rgb), 0.08);
+  border: 1px solid rgba(var(--accent-rgb), 0.28);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  font-size: 0.75rem;
+  line-height: 1.48;
+  color: var(--text-secondary);
+  margin-bottom: 12px;
+}
+
+.purge-info-box strong {
+  color: var(--text-main);
+}
+
+.purge-l-presets {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 6px;
+}
+
+.purge-l-btn {
+  font-family: 'JetBrains Mono', monospace;
+  font-weight: 700;
+  justify-content: center;
+  padding: 7px 4px;
+}
+
+.purge-l-btn.active {
+  background: rgba(var(--accent-rgb), 0.2);
+  border-color: var(--cyan);
+  color: var(--cyan);
+}
+
 .purge-presets-row {
   display: grid;
   grid-template-columns: repeat(4, 1fr);

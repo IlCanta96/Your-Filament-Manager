@@ -646,11 +646,19 @@ const COLOR_NAMES_IT = {
 
 const DEFAULT_IGNORED_OLD_TASK_IDS = [];
 
-const FIXED_MANUAL_LOAD_PURGE_GRAMS = 0.3;
+const FIXED_MANUAL_LOAD_PURGE_GRAMS = 0.2;
+const FIXED_EXTRA_START_PURGE_GRAMS = 0.4;
+
+function computeSlicerStartPurgeRefundGrams(lValue) {
+  const l = Math.max(0, Math.min(2000, Math.round(Number(lValue) || 0)));
+  if (l <= 67) return 0;
+  return round1((l - 67) * 0.003);
+}
 
 const DEFAULT_PURGE_SETTINGS = {
-  startPurgeGrams: 0.4,
-  skippedStartPurgeRefundGrams: 0.4,
+  startPurgeL: 200,
+  startPurgeGrams: FIXED_EXTRA_START_PURGE_GRAMS,
+  skippedStartPurgeRefundGrams: computeSlicerStartPurgeRefundGrams(200),
   startPurgeOnlyOnSlotChange: true,
   autoManualLoadEnabled: true,
   manualLoadPurgeGrams: FIXED_MANUAL_LOAD_PURGE_GRAMS,
@@ -660,30 +668,24 @@ const DEFAULT_PURGE_SETTINGS = {
 
 function normalizePurgeSettings(raw) {
   const src = raw && typeof raw === "object" ? raw : {};
-  const clamp = (v, min, max, fallback) => {
-    if (v === undefined || v === null) return fallback;
-    const str = String(v).trim().replace(",", ".");
-    if (str === "") return fallback;
-    const n = Number(str);
-    if (!Number.isFinite(n)) return fallback;
-    return round1(Math.max(min, Math.min(max, n)));
-  };
-  const defManual = clamp(src.defaultManualPurgeGrams, 0.1, 50, DEFAULT_PURGE_SETTINGS.defaultManualPurgeGrams);
+  let startPurgeL = DEFAULT_PURGE_SETTINGS.startPurgeL;
+  if (src.startPurgeL !== undefined && src.startPurgeL !== null) {
+    const str = String(src.startPurgeL).trim().replace(",", ".");
+    if (str !== "") {
+      const n = Number(str);
+      if (Number.isFinite(n)) {
+        startPurgeL = Math.max(0, Math.min(2000, Math.round(n)));
+      }
+    }
+  }
   return {
-    startPurgeGrams: src.startPurgeGrams === undefined
-      ? DEFAULT_PURGE_SETTINGS.startPurgeGrams
-      : clamp(src.startPurgeGrams, 0, 50, DEFAULT_PURGE_SETTINGS.startPurgeGrams),
-    skippedStartPurgeRefundGrams: src.skippedStartPurgeRefundGrams === undefined
-      ? DEFAULT_PURGE_SETTINGS.skippedStartPurgeRefundGrams
-      : clamp(src.skippedStartPurgeRefundGrams, 0, 50, DEFAULT_PURGE_SETTINGS.skippedStartPurgeRefundGrams),
-    startPurgeOnlyOnSlotChange: src.startPurgeOnlyOnSlotChange === undefined
-      ? DEFAULT_PURGE_SETTINGS.startPurgeOnlyOnSlotChange
-      : Boolean(src.startPurgeOnlyOnSlotChange),
-    autoManualLoadEnabled: src.autoManualLoadEnabled === undefined
-      ? DEFAULT_PURGE_SETTINGS.autoManualLoadEnabled
-      : Boolean(src.autoManualLoadEnabled),
+    startPurgeL,
+    startPurgeGrams: FIXED_EXTRA_START_PURGE_GRAMS,
+    skippedStartPurgeRefundGrams: computeSlicerStartPurgeRefundGrams(startPurgeL),
+    startPurgeOnlyOnSlotChange: true,
+    autoManualLoadEnabled: true,
     manualLoadPurgeGrams: FIXED_MANUAL_LOAD_PURGE_GRAMS,
-    defaultManualPurgeGrams: defManual > 0 ? defManual : DEFAULT_PURGE_SETTINGS.defaultManualPurgeGrams,
+    defaultManualPurgeGrams: 1.0,
     updatedAt: Math.max(0, Number(src.updatedAt || 0) || 0)
   };
 }
