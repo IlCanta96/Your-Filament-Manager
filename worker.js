@@ -646,7 +646,7 @@ const COLOR_NAMES_IT = {
 
 const DEFAULT_IGNORED_OLD_TASK_IDS = [];
 
-const FIXED_MANUAL_LOAD_PURGE_GRAMS = 0.2;
+const FIXED_MANUAL_LOAD_PURGE_GRAMS = 0.3;
 const FIXED_EXTRA_START_PURGE_GRAMS = 0.3;
 
 function computeSlicerStartPurgeRefundGrams(lValue) {

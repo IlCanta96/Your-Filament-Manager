@@ -27,7 +27,7 @@ const COLOR_NAMES_IT = {
 
 const DEFAULT_IGNORED_OLD_TASK_IDS = [];
 
-const FIXED_MANUAL_LOAD_PURGE_GRAMS = 0.2;
+const FIXED_MANUAL_LOAD_PURGE_GRAMS = 0.3;
 const FIXED_EXTRA_START_PURGE_GRAMS = 0.3;
 
 function computeSlicerStartPurgeRefundGrams(lValue) {
@@ -528,7 +528,7 @@ const I18N = {
     hintStartPurgeL: "Stock CC2 = L200. Controlla il valore L nel tuo Start G-code su Elegoo Slicer.",
     purgeLSummary: "Rimborso automatico se spurgo saltato: <strong>-{grams} g</strong>",
     purgeInfoTitle: "Come funziona la compensazione automatica",
-    purgeInfoHtml: "<strong>Compensazione deterministica sempre attiva (stato reale Canvas dal Cloud):</strong><br>• <strong>Extra firmware (+0,3 g fissi)</strong>: aggiunto quando il Canvas carica/spurga all'avvio (es. testina scarica <code>active_tray_id = -1</code> dopo stampa 100%, scarico manuale, cambio slot o riavvio).<br>• <strong>Rimborso spurgo saltato (automatico da L)</strong>: scatta quando il Cloud conferma che lo stesso slot era già caricato in testina prima dell'avvio senza ricarica (es. dopo carico manuale o stampa annullata), rimborsando lo spurgo contato a vuoto dallo slicer (-0,4 g L200, -1,0 g L400).<br>• <strong>Cambio filamento manuale (-0,2 g fissi)</strong>: rilevato automaticamente dal Cloud a stampante ferma.",
+    purgeInfoHtml: "<strong>Compensazione deterministica sempre attiva (stato reale Canvas dal Cloud):</strong><br>• <strong>Extra firmware (+0,3 g fissi)</strong>: aggiunto quando il Canvas carica/spurga all'avvio (es. testina scarica <code>active_tray_id = -1</code> dopo stampa 100%, scarico manuale, cambio slot o riavvio).<br>• <strong>Rimborso spurgo saltato (automatico da L)</strong>: scatta quando il Cloud conferma che lo stesso slot era già caricato in testina prima dell'avvio senza ricarica (es. dopo carico manuale o stampa annullata), rimborsando lo spurgo contato a vuoto dallo slicer (-0,4 g L200, -1,0 g L400).<br>• <strong>Cambio filamento manuale (-0,3 g fissi)</strong>: rilevato automaticamente dal Cloud a stampante ferma.",
     modalQuickPurgeTitle: "💧 Registra Spurgo Manuale",
     labelQuickPurgePresets: "Scelte rapide",
     labelQuickPurgeGrams: "Grammi di spurgo (g)",
@@ -683,7 +683,7 @@ const I18N = {
     hintStartPurgeL: "Stock CC2 = L200. Check the L value in your Elegoo Slicer Start G-code.",
     purgeLSummary: "Auto-refund when purge is skipped: <strong>-{grams} g</strong>",
     purgeInfoTitle: "How automatic compensation works",
-    purgeInfoHtml: "<strong>Deterministic compensation always active (live Cloud Canvas state):</strong><br>• <strong>Extra firmware prime (+0.3 g fixed)</strong>: added whenever Canvas loads/purges at print start (e.g. head empty <code>active_tray_id = -1</code> after a 100% print, manual unload, slot swap, or restart).<br>• <strong>Skipped purge refund (auto from L)</strong>: triggers when Cloud confirms the same slot was already loaded before start with no reload (e.g. after manual load or cancelled print), refunding what the slicer overcounted (-0.4 g L200, -1.0 g L400).<br>• <strong>Manual filament load (-0.2 g fixed)</strong>: auto-detected from Cloud while idle.",
+    purgeInfoHtml: "<strong>Deterministic compensation always active (live Cloud Canvas state):</strong><br>• <strong>Extra firmware prime (+0.3 g fixed)</strong>: added whenever Canvas loads/purges at print start (e.g. head empty <code>active_tray_id = -1</code> after a 100% print, manual unload, slot swap, or restart).<br>• <strong>Skipped purge refund (auto from L)</strong>: triggers when Cloud confirms the same slot was already loaded before start with no reload (e.g. after manual load or cancelled print), refunding what the slicer overcounted (-0.4 g L200, -1.0 g L400).<br>• <strong>Manual filament load (-0.3 g fixed)</strong>: auto-detected from Cloud while idle.",
     modalQuickPurgeTitle: "💧 Log Manual Purge",
     labelQuickPurgePresets: "Quick presets",
     labelQuickPurgeGrams: "Purge weight (g)",
