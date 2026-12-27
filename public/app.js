@@ -145,6 +145,30 @@ function resolveStartPurgeForNewPrint(usageRes, snap, fileMeta, printTimestamp) 
   if (!initialSpool) return { grams: 0, spoolId: "" };
 
   if (ps.startPurgeOnlyOnSlotChange) {
+    const hasPrePrintTray = snap && typeof snap.prePrintTraySlot === "number" && (snap.prePrintTraySlot === -1 || (snap.prePrintTraySlot >= 1 && snap.prePrintTraySlot <= 4));
+    const hasReloadFlag = snap && typeof snap.initialTrayReloaded === "boolean";
+    if (hasReloadFlag || hasPrePrintTray) {
+      const initialSlotNum = Number(initialSpool.slot || 0);
+      if (snap.initialTrayReloaded === true) {
+        return ps.startPurgeGrams > 0 ? { grams: ps.startPurgeGrams, spoolId: initialSpool.id } : { grams: 0, spoolId: "" };
+      }
+      if (hasPrePrintTray && snap.prePrintTraySlot === -1) {
+        return ps.startPurgeGrams > 0 ? { grams: ps.startPurgeGrams, spoolId: initialSpool.id } : { grams: 0, spoolId: "" };
+      }
+      if (hasPrePrintTray && initialSlotNum >= 1 && initialSlotNum <= 4 && snap.prePrintTraySlot !== initialSlotNum) {
+        return ps.startPurgeGrams > 0 ? { grams: ps.startPurgeGrams, spoolId: initialSpool.id } : { grams: 0, spoolId: "" };
+      }
+      const bootAt = Number(state.lastPrinterBootAt || 0);
+      const snapStart = Number(snap?.startedAtMs || 0);
+      const rebootedAtStart = bootAt > 0 && snapStart > 0 && Math.abs(bootAt - snapStart) <= 120000;
+      if (!rebootedAtStart && (snap.initialTrayReloaded === false || (hasPrePrintTray && initialSlotNum >= 1 && snap.prePrintTraySlot === initialSlotNum))) {
+        return ps.skippedStartPurgeRefundGrams > 0
+          ? { grams: round1(-ps.skippedStartPurgeRefundGrams), spoolId: initialSpool.id }
+          : { grams: 0, spoolId: "" };
+      }
+      return ps.startPurgeGrams > 0 ? { grams: ps.startPurgeGrams, spoolId: initialSpool.id } : { grams: 0, spoolId: "" };
+    }
+
     const cutoffTs = pTs > 0 ? pTs : Date.now();
     let prevEntry = null;
     for (const p of state.prints || []) {
@@ -302,7 +326,7 @@ function detectIdleManualLoadPurge(opts = {}) {
     }
   }
 
-  if (!prevObs || prevObs.trayId !== activeTrayZeroIdx) {
+  if (!prevObs || prevObs.trayId !== activeTrayZeroIdx || (trayUpdateTime > 0 && trayUpdateTime > Number(prevObs.updateTime || 0))) {
     state.lastObservedTrayState = {
       trayId: activeTrayZeroIdx,
       updateTime: trayUpdateTime || prevObs?.updateTime || 0,
@@ -504,7 +528,7 @@ const I18N = {
     hintStartPurgeL: "Stock CC2 = L200. Controlla il valore L nel tuo Start G-code su Elegoo Slicer.",
     purgeLSummary: "Rimborso automatico se spurgo saltato: <strong>-{grams} g</strong>",
     purgeInfoTitle: "Come funziona la compensazione automatica",
-    purgeInfoHtml: "<strong>Compensazione intelligente sempre attiva (logica firmware CC2):</strong><br>• <strong>Extra firmware (+0,3 g fissi)</strong>: aggiunto ad ogni avvio con caricamento filamento (a fine stampa 100% la CC2 scarica sempre il filamento con <code>G180 S9</code>, quindi alla stampa successiva spurga sempre).<br>• <strong>Rimborso spurgo saltato (automatico da L)</strong>: scatta se lo stesso slot era già rimasto caricato in testina (dopo un caricamento manuale o una stampa annullata, senza spegnere) e rimborsa i grammi contati a vuoto dallo slicer (es. -0,4 g per L200, -1,0 g per L400).<br>• <strong>Cambio filamento manuale (-0,2 g fissi)</strong>: rilevato automaticamente dal Cloud a stampante ferma.",
+    purgeInfoHtml: "<strong>Compensazione deterministica sempre attiva (stato reale Canvas dal Cloud):</strong><br>• <strong>Extra firmware (+0,3 g fissi)</strong>: aggiunto quando il Canvas carica/spurga all'avvio (es. testina scarica <code>active_tray_id = -1</code> dopo stampa 100%, scarico manuale, cambio slot o riavvio).<br>• <strong>Rimborso spurgo saltato (automatico da L)</strong>: scatta quando il Cloud conferma che lo stesso slot era già caricato in testina prima dell'avvio senza ricarica (es. dopo carico manuale o stampa annullata), rimborsando lo spurgo contato a vuoto dallo slicer (-0,4 g L200, -1,0 g L400).<br>• <strong>Cambio filamento manuale (-0,2 g fissi)</strong>: rilevato automaticamente dal Cloud a stampante ferma.",
     modalQuickPurgeTitle: "💧 Registra Spurgo Manuale",
     labelQuickPurgePresets: "Scelte rapide",
     labelQuickPurgeGrams: "Grammi di spurgo (g)",
@@ -659,7 +683,7 @@ const I18N = {
     hintStartPurgeL: "Stock CC2 = L200. Check the L value in your Elegoo Slicer Start G-code.",
     purgeLSummary: "Auto-refund when purge is skipped: <strong>-{grams} g</strong>",
     purgeInfoTitle: "How automatic compensation works",
-    purgeInfoHtml: "<strong>Smart compensation is always active (CC2 firmware logic):</strong><br>• <strong>Extra firmware prime (+0.3 g fixed)</strong>: added on every print that loads filament (after every 100% completed print the CC2 unloads via <code>G180 S9</code>, so the next print always purges).<br>• <strong>Skipped purge refund (auto from L)</strong>: triggers when the same slot was already left loaded in the extruder (after a manual load or a cancelled print, without restarting) and refunds what the slicer overcounted (e.g. -0.4 g for L200, -1.0 g for L400).<br>• <strong>Manual filament load (-0.2 g fixed)</strong>: auto-detected from Cloud while idle.",
+    purgeInfoHtml: "<strong>Deterministic compensation always active (live Cloud Canvas state):</strong><br>• <strong>Extra firmware prime (+0.3 g fixed)</strong>: added whenever Canvas loads/purges at print start (e.g. head empty <code>active_tray_id = -1</code> after a 100% print, manual unload, slot swap, or restart).<br>• <strong>Skipped purge refund (auto from L)</strong>: triggers when Cloud confirms the same slot was already loaded before start with no reload (e.g. after manual load or cancelled print), refunding what the slicer overcounted (-0.4 g L200, -1.0 g L400).<br>• <strong>Manual filament load (-0.2 g fixed)</strong>: auto-detected from Cloud while idle.",
     modalQuickPurgeTitle: "💧 Log Manual Purge",
     labelQuickPurgePresets: "Quick presets",
     labelQuickPurgeGrams: "Purge weight (g)",
@@ -1897,7 +1921,8 @@ function recordSnapshotEntry(snaps, key, prevSnap, params) {
     isActivelyPrinting, isTerminalState, isReachedComplete, isReachedStopped,
     prog, currentLayer, totalLayer, printDuration, totalDuration = 0,
     remainingTimeSec = -1, wasPaused = false, activeSlot, filename,
-    taskUuid = "", fileCreateTime = "", fnUpdateTime = 0, now
+    taskUuid = "", fileCreateTime = "", fnUpdateTime = 0,
+    activeTrayZeroIdx = -2, trayUpdateTime = 0, prevObservedTray = null, now
   } = params;
   if (isActivelyPrinting) {
     const sameUuid = Boolean(taskUuid && prevSnap?.taskUuid && taskUuid === prevSnap.taskUuid);
@@ -1947,9 +1972,57 @@ function recordSnapshotEntry(snaps, key, prevSnap, params) {
         slotDurations[sKey] = Number(slotDurations[sKey] || 0) + deltaSec;
       }
     }
+    const sessionStartMs = Number(basePrev.startedAtMs || inferredStart);
+    let prePrintTraySlot = basePrev.prePrintTraySlot;
+    if (prePrintTraySlot === undefined) {
+      if (activeTrayZeroIdx === -1) {
+        prePrintTraySlot = -1;
+      } else if (activeTrayZeroIdx >= 0 && activeTrayZeroIdx <= 3 && trayUpdateTime > 0 && trayUpdateTime < sessionStartMs - 10000) {
+        prePrintTraySlot = activeTrayZeroIdx + 1;
+      } else if (prevObservedTray && typeof prevObservedTray.trayId === "number") {
+        if (prevObservedTray.trayId === -1) {
+          prePrintTraySlot = -1;
+        } else if (prevObservedTray.trayId >= 0 && prevObservedTray.trayId <= 3) {
+          prePrintTraySlot = prevObservedTray.trayId + 1;
+        }
+      }
+    } else if (activeTrayZeroIdx === -1 && !basePrev.initialSlot && currentLayer === 0 && prog === 0 && printDuration < 15) {
+      prePrintTraySlot = -1;
+    }
+    const passedStartPrep = currentLayer >= 1 || prog >= 1 || printDuration >= 15;
+    const reloadedAtStartNow = Boolean(
+      activeTrayZeroIdx >= 0 &&
+      activeTrayZeroIdx <= 3 &&
+      trayUpdateTime > 0 &&
+      trayUpdateTime >= sessionStartMs - 10000 &&
+      trayUpdateTime <= sessionStartMs + 900000 &&
+      (currentLayer <= 1 || Object.keys(slotDurations).length <= 1 || (prePrintTraySlot >= 1 && prePrintTraySlot <= 4 && activeTrayZeroIdx + 1 !== prePrintTraySlot)) &&
+      (!basePrev.initialSlot || activeTrayZeroIdx + 1 === basePrev.initialSlot || (currentLayer === 0 && prog === 0 && printDuration < 15))
+    );
+    let initialTrayReloaded = basePrev.initialTrayReloaded;
+    if (reloadedAtStartNow) {
+      initialTrayReloaded = true;
+    } else if (
+      initialTrayReloaded === undefined &&
+      passedStartPrep &&
+      activeTrayZeroIdx >= 0 &&
+      activeTrayZeroIdx <= 3 &&
+      trayUpdateTime > 0 &&
+      trayUpdateTime < sessionStartMs - 10000 &&
+      Object.keys(slotDurations).length <= 1 &&
+      (!basePrev.initialSlot || activeTrayZeroIdx + 1 === basePrev.initialSlot)
+    ) {
+      initialTrayReloaded = false;
+    }
+    let resolvedInitialSlot = basePrev.initialSlot;
+    if (reloadedAtStartNow && activeSlot >= 1 && activeSlot <= 4 && (!basePrev.initialSlot || (currentLayer === 0 && prog === 0 && printDuration < 15))) {
+      resolvedInitialSlot = Number(activeSlot);
+    } else if (!resolvedInitialSlot && activeSlot >= 1 && activeSlot <= 4 && (passedStartPrep || reloadedAtStartNow)) {
+      resolvedInitialSlot = Number(activeSlot);
+    }
     snaps[key] = {
       sessionId: basePrev.sessionId || basePrev.startedAt || basePrev.updatedAt || now,
-      startedAtMs: basePrev.startedAtMs || inferredStart,
+      startedAtMs: sessionStartMs,
       fnUpdateTime: fnUpdateTime || Number(basePrev.fnUpdateTime || 0) || undefined,
       taskUuid: taskUuid || basePrev.taskUuid || undefined,
       fileCreateTime: fileCreateTime || basePrev.fileCreateTime || undefined,
@@ -1961,7 +2034,9 @@ function recordSnapshotEntry(snaps, key, prevSnap, params) {
       totalDuration: totalDuration > 0 ? totalDuration : Number(basePrev.totalDuration || 0),
       lastRemainingSec: nextRem || undefined,
       wasPaused: Boolean(basePrev.wasPaused || wasPaused),
-      initialSlot: basePrev.initialSlot || (activeSlot >= 1 && activeSlot <= 4 ? Number(activeSlot) : undefined),
+      initialSlot: resolvedInitialSlot,
+      ...(prePrintTraySlot !== undefined ? { prePrintTraySlot } : {}),
+      ...(initialTrayReloaded !== undefined ? { initialTrayReloaded } : {}),
       activeSlot: activeSlot || basePrev.activeSlot || undefined,
       slotDurations: Object.keys(slotDurations).length > 0 ? slotDurations : undefined,
       reachedComplete: Boolean(prog >= 100),
@@ -2086,7 +2161,8 @@ function syncCanvasSlotsFromCloudReport(rawReportData) {
       isActivelyPrinting, isTerminalState, isReachedComplete, isReachedStopped,
       prog, currentLayer, totalLayer, printDuration, totalDuration,
       remainingTimeSec, wasPaused, activeSlot, filename: baseFn,
-      taskUuid, fileCreateTime: validFileCreateTime, fnUpdateTime, now
+      taskUuid, fileCreateTime: validFileCreateTime, fnUpdateTime,
+      activeTrayZeroIdx, trayUpdateTime, prevObservedTray: state.lastObservedTrayState, now
     };
     recordSnapshotEntry(state.liveSnapshotsByFile, canonKey, prevSnap, snapParams);
     state._currentActivePrint.sessionId = Number(state.liveSnapshotsByFile[canonKey]?.sessionId || 0);
@@ -2138,6 +2214,9 @@ function syncCanvasSlotsFromCloudReport(rawReportData) {
       taskUuid,
       fileCreateTime: validFileCreateTime,
       fnUpdateTime,
+      activeTrayZeroIdx,
+      trayUpdateTime,
+      prevObservedTray: state.lastObservedTrayState,
       now
     });
   }
@@ -2950,6 +3029,8 @@ async function recoverMissingPrintsFromSnapshots(sn, nowMs = Date.now()) {
         lastRemainingSec: 0,
         wasPaused: false,
         initialSlot: null,
+        prePrintTraySlot: undefined,
+        initialTrayReloaded: undefined,
         activeSlot: null,
         slotDurations: {},
         lastActiveMs: 0,
@@ -2976,6 +3057,16 @@ async function recoverMissingPrintsFromSnapshots(sn, nowMs = Date.now()) {
     if (remSec > 0) g.lastRemainingSec = g.lastRemainingSec ? Math.min(g.lastRemainingSec, remSec) : remSec;
     if (snap.wasPaused) g.wasPaused = true;
     if (!g.initialSlot && snap.initialSlot >= 1 && snap.initialSlot <= 4) g.initialSlot = Number(snap.initialSlot);
+    if (snap.prePrintTraySlot === -1) {
+      g.prePrintTraySlot = -1;
+    } else if (g.prePrintTraySlot === undefined && snap.prePrintTraySlot !== undefined) {
+      g.prePrintTraySlot = snap.prePrintTraySlot;
+    }
+    if (snap.initialTrayReloaded === true) {
+      g.initialTrayReloaded = true;
+    } else if (g.initialTrayReloaded === undefined && snap.initialTrayReloaded === false) {
+      g.initialTrayReloaded = false;
+    }
     if (!g.activeSlot && snap.activeSlot >= 1 && snap.activeSlot <= 4) g.activeSlot = Number(snap.activeSlot);
     g.slotDurations = mergeSlotDurations(g.slotDurations, snap.slotDurations);
     g.lastActiveMs = Math.max(g.lastActiveMs, Number(snap.lastPrintingAt || snap.updatedAt || 0));
@@ -3125,7 +3216,14 @@ async function recoverMissingPrintsFromSnapshots(sn, nowMs = Date.now()) {
     const actualGrams = round1((totalFilamentUsedGrams * progressPct) / 100);
     const evHint = g.fileCreateTimeSec ? { file_create_time: g.fileCreateTimeSec } : null;
     const printEndTs = endMs || g.lastActiveMs || nowMs;
-    const snapHint = { initialSlot: g.initialSlot, activeSlot: g.activeSlot, slotDurations: g.slotDurations };
+    const snapHint = {
+      initialSlot: g.initialSlot,
+      activeSlot: g.activeSlot,
+      slotDurations: g.slotDurations,
+      startedAtMs: g.startedAtMs || undefined,
+      ...(g.prePrintTraySlot !== undefined ? { prePrintTraySlot: g.prePrintTraySlot } : {}),
+      ...(g.initialTrayReloaded !== undefined ? { initialTrayReloaded: g.initialTrayReloaded } : {})
+    };
     const usageRes = buildSpoolUsagesForPrint(
       actualGrams,
       snapHint,

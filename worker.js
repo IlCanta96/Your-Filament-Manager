@@ -764,6 +764,30 @@ function resolveStartPurgeForNewPrint(state, usageRes, snap, fileMeta, printTime
   if (!initialSpool) return { grams: 0, spoolId: "" };
 
   if (ps.startPurgeOnlyOnSlotChange) {
+    const hasPrePrintTray = snap && typeof snap.prePrintTraySlot === "number" && (snap.prePrintTraySlot === -1 || (snap.prePrintTraySlot >= 1 && snap.prePrintTraySlot <= 4));
+    const hasReloadFlag = snap && typeof snap.initialTrayReloaded === "boolean";
+    if (hasReloadFlag || hasPrePrintTray) {
+      const initialSlotNum = Number(initialSpool.slot || 0);
+      if (snap.initialTrayReloaded === true) {
+        return ps.startPurgeGrams > 0 ? { grams: ps.startPurgeGrams, spoolId: initialSpool.id } : { grams: 0, spoolId: "" };
+      }
+      if (hasPrePrintTray && snap.prePrintTraySlot === -1) {
+        return ps.startPurgeGrams > 0 ? { grams: ps.startPurgeGrams, spoolId: initialSpool.id } : { grams: 0, spoolId: "" };
+      }
+      if (hasPrePrintTray && initialSlotNum >= 1 && initialSlotNum <= 4 && snap.prePrintTraySlot !== initialSlotNum) {
+        return ps.startPurgeGrams > 0 ? { grams: ps.startPurgeGrams, spoolId: initialSpool.id } : { grams: 0, spoolId: "" };
+      }
+      const bootAt = Number(state?.lastPrinterBootAt || 0);
+      const snapStart = Number(snap?.startedAtMs || 0);
+      const rebootedAtStart = bootAt > 0 && snapStart > 0 && Math.abs(bootAt - snapStart) <= 120000;
+      if (!rebootedAtStart && (snap.initialTrayReloaded === false || (hasPrePrintTray && initialSlotNum >= 1 && snap.prePrintTraySlot === initialSlotNum))) {
+        return ps.skippedStartPurgeRefundGrams > 0
+          ? { grams: round1(-ps.skippedStartPurgeRefundGrams), spoolId: initialSpool.id }
+          : { grams: 0, spoolId: "" };
+      }
+      return ps.startPurgeGrams > 0 ? { grams: ps.startPurgeGrams, spoolId: initialSpool.id } : { grams: 0, spoolId: "" };
+    }
+
     const cutoffTs = pTs > 0 ? pTs : Date.now();
     let prevEntry = null;
     for (const p of state?.prints || []) {
@@ -922,7 +946,7 @@ function detectIdleManualLoadPurge(state, opts = {}) {
     }
   }
 
-  if (!prevObs || prevObs.trayId !== activeTrayZeroIdx) {
+  if (!prevObs || prevObs.trayId !== activeTrayZeroIdx || (trayUpdateTime > 0 && trayUpdateTime > Number(prevObs.updateTime || 0))) {
     state.lastObservedTrayState = {
       trayId: activeTrayZeroIdx,
       updateTime: trayUpdateTime || prevObs?.updateTime || 0,
@@ -1199,7 +1223,8 @@ function recordSnapshotEntry(snaps, key, prevSnap, params) {
     isActivelyPrinting, isTerminalState, isReachedComplete, isReachedStopped,
     prog, currentLayer, totalLayer, printDuration, totalDuration = 0,
     remainingTimeSec = -1, wasPaused = false, activeSlot, filename,
-    taskUuid = "", fileCreateTime = "", fnUpdateTime = 0, now
+    taskUuid = "", fileCreateTime = "", fnUpdateTime = 0,
+    activeTrayZeroIdx = -2, trayUpdateTime = 0, prevObservedTray = null, now
   } = params;
   if (isActivelyPrinting) {
     const sameUuid = Boolean(taskUuid && prevSnap?.taskUuid && taskUuid === prevSnap.taskUuid);
@@ -1249,9 +1274,57 @@ function recordSnapshotEntry(snaps, key, prevSnap, params) {
         slotDurations[sKey] = Number(slotDurations[sKey] || 0) + deltaSec;
       }
     }
+    const sessionStartMs = Number(basePrev.startedAtMs || inferredStart);
+    let prePrintTraySlot = basePrev.prePrintTraySlot;
+    if (prePrintTraySlot === undefined) {
+      if (activeTrayZeroIdx === -1) {
+        prePrintTraySlot = -1;
+      } else if (activeTrayZeroIdx >= 0 && activeTrayZeroIdx <= 3 && trayUpdateTime > 0 && trayUpdateTime < sessionStartMs - 10000) {
+        prePrintTraySlot = activeTrayZeroIdx + 1;
+      } else if (prevObservedTray && typeof prevObservedTray.trayId === "number") {
+        if (prevObservedTray.trayId === -1) {
+          prePrintTraySlot = -1;
+        } else if (prevObservedTray.trayId >= 0 && prevObservedTray.trayId <= 3) {
+          prePrintTraySlot = prevObservedTray.trayId + 1;
+        }
+      }
+    } else if (activeTrayZeroIdx === -1 && !basePrev.initialSlot && currentLayer === 0 && prog === 0 && printDuration < 15) {
+      prePrintTraySlot = -1;
+    }
+    const passedStartPrep = currentLayer >= 1 || prog >= 1 || printDuration >= 15;
+    const reloadedAtStartNow = Boolean(
+      activeTrayZeroIdx >= 0 &&
+      activeTrayZeroIdx <= 3 &&
+      trayUpdateTime > 0 &&
+      trayUpdateTime >= sessionStartMs - 10000 &&
+      trayUpdateTime <= sessionStartMs + 900000 &&
+      (currentLayer <= 1 || Object.keys(slotDurations).length <= 1 || (prePrintTraySlot >= 1 && prePrintTraySlot <= 4 && activeTrayZeroIdx + 1 !== prePrintTraySlot)) &&
+      (!basePrev.initialSlot || activeTrayZeroIdx + 1 === basePrev.initialSlot || (currentLayer === 0 && prog === 0 && printDuration < 15))
+    );
+    let initialTrayReloaded = basePrev.initialTrayReloaded;
+    if (reloadedAtStartNow) {
+      initialTrayReloaded = true;
+    } else if (
+      initialTrayReloaded === undefined &&
+      passedStartPrep &&
+      activeTrayZeroIdx >= 0 &&
+      activeTrayZeroIdx <= 3 &&
+      trayUpdateTime > 0 &&
+      trayUpdateTime < sessionStartMs - 10000 &&
+      Object.keys(slotDurations).length <= 1 &&
+      (!basePrev.initialSlot || activeTrayZeroIdx + 1 === basePrev.initialSlot)
+    ) {
+      initialTrayReloaded = false;
+    }
+    let resolvedInitialSlot = basePrev.initialSlot;
+    if (reloadedAtStartNow && activeSlot >= 1 && activeSlot <= 4 && (!basePrev.initialSlot || (currentLayer === 0 && prog === 0 && printDuration < 15))) {
+      resolvedInitialSlot = Number(activeSlot);
+    } else if (!resolvedInitialSlot && activeSlot >= 1 && activeSlot <= 4 && (passedStartPrep || reloadedAtStartNow)) {
+      resolvedInitialSlot = Number(activeSlot);
+    }
     snaps[key] = {
       sessionId: basePrev.sessionId || basePrev.startedAt || basePrev.updatedAt || now,
-      startedAtMs: basePrev.startedAtMs || inferredStart,
+      startedAtMs: sessionStartMs,
       fnUpdateTime: fnUpdateTime || Number(basePrev.fnUpdateTime || 0) || undefined,
       taskUuid: taskUuid || basePrev.taskUuid || undefined,
       fileCreateTime: fileCreateTime || basePrev.fileCreateTime || undefined,
@@ -1263,7 +1336,9 @@ function recordSnapshotEntry(snaps, key, prevSnap, params) {
       totalDuration: totalDuration > 0 ? totalDuration : Number(basePrev.totalDuration || 0),
       lastRemainingSec: nextRem || undefined,
       wasPaused: Boolean(basePrev.wasPaused || wasPaused),
-      initialSlot: basePrev.initialSlot || (activeSlot >= 1 && activeSlot <= 4 ? Number(activeSlot) : undefined),
+      initialSlot: resolvedInitialSlot,
+      ...(prePrintTraySlot !== undefined ? { prePrintTraySlot } : {}),
+      ...(initialTrayReloaded !== undefined ? { initialTrayReloaded } : {}),
       activeSlot: activeSlot || basePrev.activeSlot || undefined,
       slotDurations: Object.keys(slotDurations).length > 0 ? slotDurations : undefined,
       reachedComplete: Boolean(prog >= 100),
@@ -1370,6 +1445,8 @@ async function recoverMissingPrintsFromSnapshots(state, opts = {}) {
         lastRemainingSec: 0,
         wasPaused: false,
         initialSlot: null,
+        prePrintTraySlot: undefined,
+        initialTrayReloaded: undefined,
         activeSlot: null,
         slotDurations: {},
         lastActiveMs: 0,
@@ -1396,6 +1473,16 @@ async function recoverMissingPrintsFromSnapshots(state, opts = {}) {
     if (remSec > 0) g.lastRemainingSec = g.lastRemainingSec ? Math.min(g.lastRemainingSec, remSec) : remSec;
     if (snap.wasPaused) g.wasPaused = true;
     if (!g.initialSlot && snap.initialSlot >= 1 && snap.initialSlot <= 4) g.initialSlot = Number(snap.initialSlot);
+    if (snap.prePrintTraySlot === -1) {
+      g.prePrintTraySlot = -1;
+    } else if (g.prePrintTraySlot === undefined && snap.prePrintTraySlot !== undefined) {
+      g.prePrintTraySlot = snap.prePrintTraySlot;
+    }
+    if (snap.initialTrayReloaded === true) {
+      g.initialTrayReloaded = true;
+    } else if (g.initialTrayReloaded === undefined && snap.initialTrayReloaded === false) {
+      g.initialTrayReloaded = false;
+    }
     if (!g.activeSlot && snap.activeSlot >= 1 && snap.activeSlot <= 4) g.activeSlot = Number(snap.activeSlot);
     g.slotDurations = mergeSlotDurations(g.slotDurations, snap.slotDurations);
     g.lastActiveMs = Math.max(g.lastActiveMs, Number(snap.lastPrintingAt || snap.updatedAt || 0));
@@ -1563,7 +1650,14 @@ async function recoverMissingPrintsFromSnapshots(state, opts = {}) {
     const actualGrams = round1((totalFilamentUsedGrams * progressPct) / 100);
     const evHint = g.fileCreateTimeSec ? { file_create_time: g.fileCreateTimeSec } : null;
     const printEndTs = endMs || g.lastActiveMs || nowMs;
-    const snapHint = { initialSlot: g.initialSlot, activeSlot: g.activeSlot, slotDurations: g.slotDurations };
+    const snapHint = {
+      initialSlot: g.initialSlot,
+      activeSlot: g.activeSlot,
+      slotDurations: g.slotDurations,
+      startedAtMs: g.startedAtMs || undefined,
+      ...(g.prePrintTraySlot !== undefined ? { prePrintTraySlot: g.prePrintTraySlot } : {}),
+      ...(g.initialTrayReloaded !== undefined ? { initialTrayReloaded: g.initialTrayReloaded } : {})
+    };
     const usageRes = buildSpoolUsagesForPrint(
       state,
       actualGrams,
@@ -2289,7 +2383,8 @@ async function syncAccountWithElegooCloud(env, accountKey) {
         isActivelyPrinting, isTerminalState, isReachedComplete, isReachedStopped,
         prog: progress, currentLayer, totalLayer, printDuration, totalDuration,
         remainingTimeSec, wasPaused, activeSlot, filename: baseFn,
-        taskUuid, fileCreateTime: validFileCreateTime, fnUpdateTime, now
+        taskUuid, fileCreateTime: validFileCreateTime, fnUpdateTime,
+        activeTrayZeroIdx, trayUpdateTime, prevObservedTray: state.lastObservedTrayState, now
       };
       recordSnapshotEntry(state.liveSnapshotsByFile, canonKey, prev, snapParams);
       activePrintInfo.sessionId = Number(state.liveSnapshotsByFile[canonKey]?.sessionId || 0);
@@ -2343,6 +2438,9 @@ async function syncAccountWithElegooCloud(env, accountKey) {
         taskUuid,
         fileCreateTime: validFileCreateTime,
         fnUpdateTime,
+        activeTrayZeroIdx,
+        trayUpdateTime,
+        prevObservedTray: state.lastObservedTrayState,
         now
       });
     }

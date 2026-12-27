@@ -449,7 +449,7 @@
           </div>
 
           <div id="purge-info-box" class="purge-info-box hidden" data-i18n-html="purgeInfoHtml">
-            <strong>Compensazione intelligente sempre attiva (logica firmware CC2):</strong><br>• <strong>Extra firmware (+0,3 g fissi)</strong>: aggiunto ad ogni avvio con caricamento filamento (a fine stampa 100% la CC2 scarica sempre il filamento con <code>G180 S9</code>, quindi alla stampa successiva spurga sempre).<br>• <strong>Rimborso spurgo saltato (automatico da L)</strong>: scatta se lo stesso slot era già rimasto caricato in testina (dopo un caricamento manuale o una stampa annullata, senza spegnere) e rimborsa i grammi contati a vuoto dallo slicer (es. -0,4 g per L200, -1,0 g per L400).<br>• <strong>Cambio filamento manuale (-0,2 g fissi)</strong>: rilevato automaticamente dal Cloud a stampante ferma.
+            <strong>Compensazione deterministica sempre attiva (stato reale Canvas dal Cloud):</strong><br>• <strong>Extra firmware (+0,3 g fissi)</strong>: aggiunto quando il Canvas carica/spurga all'avvio (es. testina scarica <code>active_tray_id = -1</code> dopo stampa 100%, scarico manuale, cambio slot o riavvio).<br>• <strong>Rimborso spurgo saltato (automatico da L)</strong>: scatta quando il Cloud conferma che lo stesso slot era già caricato in testina prima dell'avvio senza ricarica (es. dopo carico manuale o stampa annullata), rimborsando lo spurgo contato a vuoto dallo slicer (-0,4 g L200, -1,0 g L400).<br>• <strong>Cambio filamento manuale (-0,2 g fissi)</strong>: rilevato automaticamente dal Cloud a stampante ferma.
           </div>
 
           <div class="purge-l-presets">
