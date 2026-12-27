@@ -191,18 +191,8 @@
         <a href="https://ko-fi.com/giuliocantarelli" target="_blank" rel="noopener noreferrer" id="btn-donate-kofi" class="btn btn-kofi btn-sm" title="Supporta Giulio Cantarelli su Ko-fi" data-i18n-title="btnDonateTitle">
           ☕ <span class="hide-xs" data-i18n="btnDonate">Offrimi un caffè</span>
         </a>
-        <button type="button" id="btn-lang-toggle" class="btn btn-glass btn-sm lang-toggle-btn" title="Cambia lingua / Switch language">🌐 IT</button>
-        <button type="button" id="btn-theme-settings" class="btn btn-glass btn-sm" title="Personalizza Colori UI" data-i18n-title="btnThemeTitle">
-          🎨 <span class="hide-xs" data-i18n="btnTheme">Colori UI</span>
-        </button>
-        <button type="button" id="btn-mobile-qr" class="btn btn-glass btn-sm" title="Collega Smartphone tramite Codice QR" data-i18n-title="btnMobileQrTitle">
-          📱 <span class="hide-xs" data-i18n="btnMobileQr">Collega Telefono</span>
-        </button>
-        <button type="button" id="btn-slicer-resync" class="btn btn-glass btn-sm hidden" title="Ricollega Elegoo Slicer" data-i18n-title="btnSlicerResyncTitle">
-          🔄 <span class="hide-xs" data-i18n="btnSlicerResync">Ricollega Slicer</span>
-        </button>
-        <button type="button" id="btn-logout" class="btn btn-glass btn-danger-hover btn-sm" title="Esci" data-i18n-title="btnLogout">
-          🚪 <span class="hide-xs" data-i18n="btnLogout">Esci</span>
+        <button type="button" id="btn-app-settings" class="btn btn-glass btn-sm" title="Impostazioni" data-i18n-title="btnSettingsTitle">
+          ⚙️ <span class="hide-xs" data-i18n="btnSettings">Impostazioni</span>
         </button>
       </div>
     </header>
@@ -214,9 +204,6 @@
           <h2 class="panel-title">🎨 Canvas</h2>
           <div class="canvas-header-right">
             <span class="panel-hint" id="last-sync-time" data-i18n="statusSynced">Sincronizzato</span>
-            <button type="button" id="btn-purge-settings" class="btn btn-glass btn-xs" title="Impostazioni Spurghi e Sprechi" data-i18n-title="btnPurgeSettingsTitle">
-              💧 <span data-i18n="btnPurgeSettings">Impostazioni Spurghi</span>
-            </button>
           </div>
         </div>
 
@@ -325,11 +312,11 @@
           <div class="form-row-2">
             <div class="form-group" style="margin-bottom:0">
               <label for="spool-initial-weight" data-i18n="labelInitialWeight">Peso Bobina Piena (g)</label>
-              <input type="number" id="spool-initial-weight" min="50" max="10000" step="0.1" value="1000" required />
+              <input type="number" id="spool-initial-weight" min="50" max="10000" step="0.01" value="1000" required />
             </div>
             <div class="form-group" style="margin-bottom:0">
               <label for="spool-remaining-weight" data-i18n="labelRemainingWeight">Grammi Attualmente Rimasti (g)</label>
-              <input type="number" id="spool-remaining-weight" min="0" max="10000" step="0.1" value="1000" required />
+              <input type="number" id="spool-remaining-weight" min="0" max="10000" step="0.01" value="1000" required />
             </div>
           </div>
         </div>
@@ -393,7 +380,7 @@
           <div class="form-row-2">
             <div class="form-group">
               <label for="print-total-grams" data-i18n="labelTotalSlicerGrams">Peso Totale Slicer (g)</label>
-              <input type="number" id="print-total-grams" min="0" max="10000" step="0.1" value="50" required />
+              <input type="number" id="print-total-grams" min="0" max="10000" step="0.01" value="50" required />
             </div>
             <div class="form-group">
               <label for="print-progress-pct" data-i18n="labelCompletionPct">% Completamento</label>
@@ -402,7 +389,7 @@
           </div>
           <div class="form-group" style="margin-bottom:0">
             <label for="print-actual-grams" data-i18n="labelActualGrams">Grammi Effettivamente Consumati (g)</label>
-            <input type="number" id="print-actual-grams" min="0" max="10000" step="0.1" value="50" required />
+            <input type="number" id="print-actual-grams" min="0" max="10000" step="0.01" value="50" required />
           </div>
         </div>
 
@@ -433,46 +420,99 @@
   </div>
 
   <!-- ===================================================================== -->
-  <!-- MODAL: IMPOSTAZIONI SPURGHI                                           -->
+  <!-- MODAL: IMPOSTAZIONI UNIFICATE                                         -->
   <!-- ===================================================================== -->
-  <div id="modal-purge-settings" class="modal-backdrop hidden">
-    <div class="modal-card modal-sm">
+  <div id="modal-settings" class="modal-backdrop hidden">
+    <div class="modal-card modal-settings-card">
       <div class="modal-header">
-        <h3 data-i18n="modalPurgeSettingsTitle">💧 Impostazioni Spurghi</h3>
-        <button type="button" class="modal-close" data-close="modal-purge-settings">✕</button>
+        <h3 data-i18n="modalSettingsTitle">⚙️ Impostazioni</h3>
+        <button type="button" class="modal-close" data-close="modal-settings">✕</button>
       </div>
-      <form id="form-purge-settings" class="modal-body">
-        <div class="purge-settings-section" style="margin-bottom:0">
-          <div class="purge-label-row">
-            <label for="setting-start-purge-l" data-i18n="labelStartPurgeL">Start G-code M6211 (parametro L)</label>
-            <button type="button" id="btn-purge-info-toggle" class="info-icon-btn" title="Come funziona" data-i18n-title="purgeInfoTitle" aria-label="Info">ⓘ</button>
+      <div class="modal-body settings-modal-body">
+        <!-- 1. Precisione grammi -->
+        <div class="settings-section">
+          <div class="settings-section-title" data-i18n="settingsPrecisionTitle">📏 Precisione Grammi</div>
+          <div class="precision-row">
+            <span class="precision-label" data-i18n="labelSpoolPrecision">Bobine (Canvas &amp; Archivio)</span>
+            <div class="precision-pills">
+              <button type="button" class="btn btn-glass btn-xs precision-btn" data-target="spool" data-decimals="0" data-i18n="precisionInt">Interi</button>
+              <button type="button" class="btn btn-glass btn-xs precision-btn" data-target="spool" data-decimals="1" data-i18n="precisionDec1">0,1</button>
+              <button type="button" class="btn btn-glass btn-xs precision-btn" data-target="spool" data-decimals="2" data-i18n="precisionDec2">0,01</button>
+            </div>
           </div>
-
-          <div id="purge-info-box" class="purge-info-box hidden" data-i18n-html="purgeInfoHtml">
-            <strong>Compensazione deterministica sempre attiva (stato reale Canvas dal Cloud):</strong><br>• <strong>Extra firmware (+0,3 g fissi)</strong>: aggiunto quando il Canvas carica/spurga all'avvio (es. testina scarica <code>active_tray_id = -1</code> dopo stampa 100%, scarico manuale, cambio slot o riavvio).<br>• <strong>Rimborso spurgo saltato (automatico da L)</strong>: scatta quando il Cloud conferma che lo stesso slot era già caricato in testina prima dell'avvio senza ricarica (es. dopo carico manuale o stampa annullata), rimborsando lo spurgo contato a vuoto dallo slicer (-0,4 g L200, -1,0 g L400).<br>• <strong>Cambio filamento manuale (-0,3 g fissi)</strong>: rilevato automaticamente dal Cloud a stampante ferma.
+          <div class="precision-row" style="margin-top:10px">
+            <span class="precision-label" data-i18n="labelHistoryPrecision">Registro Stampe</span>
+            <div class="precision-pills">
+              <button type="button" class="btn btn-glass btn-xs precision-btn" data-target="history" data-decimals="0" data-i18n="precisionInt">Interi</button>
+              <button type="button" class="btn btn-glass btn-xs precision-btn" data-target="history" data-decimals="1" data-i18n="precisionDec1">0,1</button>
+              <button type="button" class="btn btn-glass btn-xs precision-btn" data-target="history" data-decimals="2" data-i18n="precisionDec2">0,01</button>
+            </div>
           </div>
-
-          <div class="purge-l-presets">
-            <button type="button" class="btn btn-glass btn-xs purge-l-btn" data-l="200">L200</button>
-            <button type="button" class="btn btn-glass btn-xs purge-l-btn" data-l="300">L300</button>
-            <button type="button" class="btn btn-glass btn-xs purge-l-btn" data-l="400">L400</button>
-            <button type="button" class="btn btn-glass btn-xs purge-l-btn" data-l="500">L500</button>
-            <button type="button" class="btn btn-glass btn-xs purge-l-btn" data-l="600">L600</button>
-          </div>
-
-          <div class="form-group" style="margin-top:10px; margin-bottom:0">
-            <input type="number" id="setting-start-purge-l" min="0" max="2000" step="50" value="200" required />
-            <p class="purge-hint" data-i18n="hintStartPurgeL">Stock CC2 = L200. Controlla il valore L nel tuo Start G-code su Elegoo Slicer.</p>
-          </div>
-
-          <div id="purge-l-summary" class="purge-preview-box" style="margin-top:12px"></div>
         </div>
 
-        <div class="modal-footer">
-          <button type="button" class="btn btn-glass" data-close="modal-purge-settings" data-i18n="btnCancel">Annulla</button>
-          <button type="submit" class="btn btn-primary" data-i18n="btnSave">Salva</button>
+        <!-- 2. Impostazioni Spurghi -->
+        <div class="settings-section">
+          <div class="settings-section-title" data-i18n="modalPurgeSettingsTitle">💧 Impostazioni Spurghi</div>
+          <form id="form-purge-settings">
+            <div class="purge-settings-section" style="margin-bottom:0">
+              <div class="purge-label-row">
+                <label for="setting-start-purge-l" data-i18n="labelStartPurgeL">Start G-code M6211 (parametro L)</label>
+                <button type="button" id="btn-purge-info-toggle" class="info-icon-btn" title="Come funziona" data-i18n-title="purgeInfoTitle" aria-label="Info">ⓘ</button>
+              </div>
+
+              <div id="purge-info-box" class="purge-info-box hidden" data-i18n-html="purgeInfoHtml">
+                <strong>Compensazione deterministica sempre attiva (stato reale Canvas dal Cloud):</strong><br>• <strong>Extra firmware (+0,3 g fissi)</strong>: aggiunto quando il Canvas carica/spurga all'avvio (es. testina scarica <code>active_tray_id = -1</code> dopo stampa 100%, scarico manuale, cambio slot o riavvio).<br>• <strong>Rimborso spurgo saltato (automatico da L)</strong>: scatta quando il Cloud conferma che lo stesso slot era già caricato in testina prima dell'avvio senza ricarica (es. dopo carico manuale o stampa annullata), rimborsando lo spurgo contato a vuoto dallo slicer (-0,4 g L200, -1,0 g L400).<br>• <strong>Cambio filamento manuale (-0,3 g fissi)</strong>: rilevato automaticamente dal Cloud a stampante ferma.
+              </div>
+
+              <div class="purge-l-presets">
+                <button type="button" class="btn btn-glass btn-xs purge-l-btn" data-l="200">L200</button>
+                <button type="button" class="btn btn-glass btn-xs purge-l-btn" data-l="300">L300</button>
+                <button type="button" class="btn btn-glass btn-xs purge-l-btn" data-l="400">L400</button>
+                <button type="button" class="btn btn-glass btn-xs purge-l-btn" data-l="500">L500</button>
+                <button type="button" class="btn btn-glass btn-xs purge-l-btn" data-l="600">L600</button>
+              </div>
+
+              <div class="form-group" style="margin-top:10px; margin-bottom:0">
+                <input type="number" id="setting-start-purge-l" min="0" max="2000" step="50" value="200" required />
+                <p class="purge-hint" data-i18n="hintStartPurgeL">Stock CC2 = L200. Controlla il valore L nel tuo Start G-code su Elegoo Slicer.</p>
+              </div>
+
+              <div id="purge-l-summary" class="purge-preview-box" style="margin-top:10px"></div>
+
+              <div style="display:flex; justify-content:flex-end; margin-top:10px">
+                <button type="submit" class="btn btn-primary btn-sm" data-i18n="btnSave">Salva</button>
+              </div>
+            </div>
+          </form>
         </div>
-      </form>
+
+        <!-- 3. Aspetto e Lingua -->
+        <div class="settings-section">
+          <div class="settings-section-title" data-i18n="settingsAppearanceTitle">🎨 Aspetto e Lingua</div>
+          <div class="settings-actions-grid">
+            <button type="button" id="btn-lang-toggle" class="btn btn-glass btn-sm lang-toggle-btn" title="Cambia lingua / Switch language">🌐 IT</button>
+            <button type="button" id="btn-theme-settings" class="btn btn-glass btn-sm" title="Personalizza Colori UI" data-i18n-title="btnThemeTitle">
+              🎨 <span data-i18n="btnTheme">Colori UI</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- 4. Connessioni e Account -->
+        <div class="settings-section">
+          <div class="settings-section-title" data-i18n="settingsConnectionsTitle">🔗 Connessioni e Account</div>
+          <div class="settings-actions-grid">
+            <button type="button" id="btn-mobile-qr" class="btn btn-glass btn-sm" title="Collega Smartphone tramite Codice QR" data-i18n-title="btnMobileQrTitle">
+              📱 <span data-i18n="btnMobileQr">Collega Telefono</span>
+            </button>
+            <button type="button" id="btn-slicer-resync" class="btn btn-glass btn-sm hidden" title="Ricollega Elegoo Slicer" data-i18n-title="btnSlicerResyncTitle">
+              🔄 <span data-i18n="btnSlicerResync">Ricollega Slicer</span>
+            </button>
+            <button type="button" id="btn-logout" class="btn btn-glass btn-danger-hover btn-sm" title="Esci" data-i18n-title="btnLogout">
+              🚪 <span data-i18n="btnLogout">Esci</span>
+            </button>
+          </div>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -503,7 +543,7 @@
 
         <div class="form-group">
           <label for="quick-purge-grams" data-i18n="labelQuickPurgeGrams">Grammi di spurgo (g)</label>
-          <input type="number" id="quick-purge-grams" min="0.1" max="500" step="0.1" value="1.0" required />
+          <input type="number" id="quick-purge-grams" min="0.01" max="500" step="0.01" value="1.0" required />
         </div>
 
         <div class="form-group">

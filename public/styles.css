@@ -1252,11 +1252,75 @@ input[type="color"] {
   transform: scale(1.14);
 }
 
+/* ========================================================================= */
+/* UNIFIED SETTINGS MODAL                                                    */
+/* ========================================================================= */
+.modal-settings-card {
+  max-width: 520px;
+}
+
+.settings-modal-body {
+  max-height: 82vh;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.settings-section {
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 13px 14px;
+}
+
+.settings-section-title {
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: var(--text-main);
+  margin-bottom: 10px;
+}
+
+.precision-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.precision-label {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.precision-pills {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  min-width: 210px;
+}
+
+.precision-btn.active {
+  background: rgba(var(--accent-rgb), 0.18);
+  border-color: var(--cyan);
+  color: var(--cyan);
+  font-weight: 700;
+}
+
+.settings-actions-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
 @media (max-width: 960px) {
   .canvas-slots-grid { grid-template-columns: repeat(2, 1fr); }
 }
 
 @media (max-width: 580px) {
-  .canvas-slots-grid, .form-row-2 { grid-template-columns: 1fr; }
+  .canvas-slots-grid, .form-row-2, .settings-actions-grid { grid-template-columns: 1fr; }
+  .precision-pills { width: 100%; }
   .hide-xs { display: none; }
 }

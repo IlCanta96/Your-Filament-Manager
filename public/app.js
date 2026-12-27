@@ -33,7 +33,7 @@ const FIXED_EXTRA_START_PURGE_GRAMS = 0.3;
 function computeSlicerStartPurgeRefundGrams(lValue) {
   const l = Math.max(0, Math.min(2000, Math.round(Number(lValue) || 0)));
   if (l <= 67) return 0;
-  return round1((l - 67) * 0.003);
+  return round2((l - 67) * 0.003);
 }
 
 const DEFAULT_PURGE_SETTINGS = {
@@ -163,7 +163,7 @@ function resolveStartPurgeForNewPrint(usageRes, snap, fileMeta, printTimestamp) 
       const rebootedAtStart = bootAt > 0 && snapStart > 0 && Math.abs(bootAt - snapStart) <= 120000;
       if (!rebootedAtStart && (snap.initialTrayReloaded === false || (hasPrePrintTray && initialSlotNum >= 1 && snap.prePrintTraySlot === initialSlotNum))) {
         return ps.skippedStartPurgeRefundGrams > 0
-          ? { grams: round1(-ps.skippedStartPurgeRefundGrams), spoolId: initialSpool.id }
+          ? { grams: round2(-ps.skippedStartPurgeRefundGrams), spoolId: initialSpool.id }
           : { grams: 0, spoolId: "" };
       }
       return ps.startPurgeGrams > 0 ? { grams: ps.startPurgeGrams, spoolId: initialSpool.id } : { grams: 0, spoolId: "" };
@@ -200,7 +200,7 @@ function resolveStartPurgeForNewPrint(usageRes, snap, fileMeta, printTimestamp) 
         (prevEntry.entryType !== "purge" && Number(prevEntry.status) !== 1);
       if (prevLeftFilamentLoaded && !rebootedSincePrev && prevSlot >= 1 && prevSlot <= 4 && Number(initialSpool.slot) === prevSlot) {
         return ps.skippedStartPurgeRefundGrams > 0
-          ? { grams: round1(-ps.skippedStartPurgeRefundGrams), spoolId: initialSpool.id }
+          ? { grams: round2(-ps.skippedStartPurgeRefundGrams), spoolId: initialSpool.id }
           : { grams: 0, spoolId: "" };
       }
     }
@@ -210,12 +210,12 @@ function resolveStartPurgeForNewPrint(usageRes, snap, fileMeta, printTimestamp) 
 }
 
 function applyStartPurgeToUsageResult(usageRes, baseActualGrams, purgeInfo) {
-  const baseGrams = round1(Number(baseActualGrams || 0));
+  const baseGrams = round2(Number(baseActualGrams || 0));
   const baseUsages = Array.isArray(usageRes?.spoolUsages) && usageRes.spoolUsages.length > 0
-    ? usageRes.spoolUsages.map(u => ({ spoolId: String(u.spoolId), grams: round1(Number(u.grams || 0)) })).filter(u => u.spoolId && u.grams > 0)
+    ? usageRes.spoolUsages.map(u => ({ spoolId: String(u.spoolId), grams: round2(Number(u.grams || 0)) })).filter(u => u.spoolId && u.grams > 0)
     : (usageRes?.spoolId && baseGrams > 0 ? [{ spoolId: String(usageRes.spoolId), grams: baseGrams }] : []);
 
-  const purgeGrams = round1(Number(purgeInfo?.grams || 0));
+  const purgeGrams = round2(Number(purgeInfo?.grams || 0));
   const purgeSpoolId = String(purgeInfo?.spoolId || "");
   if (purgeGrams === 0 || !purgeSpoolId) {
     return {
@@ -231,7 +231,7 @@ function applyStartPurgeToUsageResult(usageRes, baseActualGrams, purgeInfo) {
   if (purgeGrams > 0) {
     const existing = baseUsages.find(u => u.spoolId === purgeSpoolId);
     if (existing) {
-      existing.grams = round1(existing.grams + purgeGrams);
+      existing.grams = round2(existing.grams + purgeGrams);
     } else {
       baseUsages.push({ spoolId: purgeSpoolId, grams: purgeGrams });
     }
@@ -239,15 +239,15 @@ function applyStartPurgeToUsageResult(usageRes, baseActualGrams, purgeInfo) {
   } else {
     const target = baseUsages.find(u => u.spoolId === purgeSpoolId) || baseUsages[0];
     if (target) {
-      const actualRefund = Math.min(Math.abs(purgeGrams), Math.max(0, round1(target.grams - 0.1)));
+      const actualRefund = Math.min(Math.abs(purgeGrams), Math.max(0, round2(target.grams - 0.1)));
       if (actualRefund > 0) {
-        target.grams = round1(target.grams - actualRefund);
-        appliedDelta = round1(-actualRefund);
+        target.grams = round2(target.grams - actualRefund);
+        appliedDelta = round2(-actualRefund);
       }
     }
   }
   baseUsages.sort((a, b) => b.grams - a.grams);
-  const finalActualGrams = round1(baseUsages.reduce((a, u) => a + u.grams, 0));
+  const finalActualGrams = round2(baseUsages.reduce((a, u) => a + u.grams, 0));
   return {
     spoolId: baseUsages[0]?.spoolId || usageRes?.spoolId || "",
     spoolUsages: baseUsages.length > 1 ? baseUsages : undefined,
@@ -399,7 +399,7 @@ const I18N = {
     webQrDesc: "Questa Web App è protetta: conoscere l'indirizzo web non consente l'accesso né il login manuale con email o password.",
     webQrStepsTitle: "Come collegare il telefono:",
     webQrStep1: "1. Apri <strong>Your Filament Manager</strong> sul tuo PC Windows.",
-    webQrStep2: "2. Clicca su <strong>📱 Collega Telefono</strong> in alto a destra.",
+    webQrStep2: "2. Clicca su <strong>⚙️ Impostazioni → 📱 Collega Telefono</strong>.",
     webQrStep3: "3. Inquadra il <strong>Codice QR</strong> con la fotocamera del telefono per accedere automaticamente.",
     tabSlicer: "⚡ Elegoo Slicer",
     tabCredentials: "Email e Password",
@@ -520,6 +520,17 @@ const I18N = {
     btnThemeReset: "↺ Ripristina Default",
     btnDone: "Fatto",
     toastThemeReset: "Colori UI ripristinati ai valori originali.",
+    btnSettings: "Impostazioni",
+    btnSettingsTitle: "Impostazioni",
+    modalSettingsTitle: "⚙️ Impostazioni",
+    settingsPrecisionTitle: "📏 Precisione Grammi",
+    labelSpoolPrecision: "Bobine (Canvas & Archivio)",
+    labelHistoryPrecision: "Registro Stampe",
+    precisionInt: "Interi",
+    precisionDec1: "0,1",
+    precisionDec2: "0,01",
+    settingsAppearanceTitle: "🎨 Aspetto e Lingua",
+    settingsConnectionsTitle: "🔗 Connessioni e Account",
     btnPurgeSettings: "Impostazioni Spurghi",
     btnPurgeSettingsTitle: "Impostazioni Spurghi e Sprechi",
     filterPurges: "💧 Spurghi",
@@ -554,7 +565,7 @@ const I18N = {
     webQrDesc: "This Web App is protected: having its web address does not grant access or allow manual email/password login.",
     webQrStepsTitle: "How to link your phone:",
     webQrStep1: "1. Open <strong>Your Filament Manager</strong> on your Windows PC.",
-    webQrStep2: "2. Click <strong>📱 Link Phone</strong> in the top-right bar.",
+    webQrStep2: "2. Click <strong>⚙️ Settings → 📱 Link Phone</strong>.",
     webQrStep3: "3. Scan the <strong>QR Code</strong> with your phone camera to log in automatically.",
     tabSlicer: "⚡ Elegoo Slicer",
     tabCredentials: "Email & Password",
@@ -675,6 +686,17 @@ const I18N = {
     btnThemeReset: "↺ Reset Defaults",
     btnDone: "Done",
     toastThemeReset: "UI colors reset to defaults.",
+    btnSettings: "Settings",
+    btnSettingsTitle: "Settings",
+    modalSettingsTitle: "⚙️ Settings",
+    settingsPrecisionTitle: "📏 Weight Precision",
+    labelSpoolPrecision: "Spools (Canvas & Archive)",
+    labelHistoryPrecision: "Print History",
+    precisionInt: "Whole",
+    precisionDec1: "0.1",
+    precisionDec2: "0.01",
+    settingsAppearanceTitle: "🎨 Appearance & Language",
+    settingsConnectionsTitle: "🔗 Connections & Account",
     btnPurgeSettings: "Purge Settings",
     btnPurgeSettingsTitle: "Purge & Waste Settings",
     filterPurges: "💧 Purges",
@@ -1390,13 +1412,13 @@ function isAnyModalOpen() {
   const mSpool = document.getElementById("modal-spool");
   const mPrint = document.getElementById("modal-print");
   const mQr = document.getElementById("modal-mobile-qr");
-  const mPurge = document.getElementById("modal-purge-settings");
+  const mSettings = document.getElementById("modal-settings");
   const mQuickPurge = document.getElementById("modal-quick-purge");
   const mTheme = document.getElementById("modal-theme");
   return (mSpool && !mSpool.classList.contains("hidden")) ||
          (mPrint && !mPrint.classList.contains("hidden")) ||
          (mQr && !mQr.classList.contains("hidden")) ||
-         (mPurge && !mPurge.classList.contains("hidden")) ||
+         (mSettings && !mSettings.classList.contains("hidden")) ||
          (mQuickPurge && !mQuickPurge.classList.contains("hidden")) ||
          (mTheme && !mTheme.classList.contains("hidden"));
 }
@@ -2514,7 +2536,7 @@ async function syncSlicerUploadsIntoFileMetaCache() {
       if (usageRes.exactSlicerBreakdown) {
         const oldUsages = p.gramsDeducted ? getPrintSpoolUsages(p) : [];
         const baseExactGrams = usageRes.exactTotalGrams > 0 ? usageRes.exactTotalGrams : Number(p.actualGrams || 0);
-        const existingPurgeGrams = round1(Number(p.startPurgeGrams || 0));
+        const existingPurgeGrams = round2(Number(p.startPurgeGrams || 0));
         const existingPurgeSpoolId = String(p.startPurgeSpoolId || usageRes.spoolId || "");
         const applied = applyStartPurgeToUsageResult(
           usageRes,
@@ -2634,7 +2656,7 @@ function estimateFilamentGramsFromDuration(durSec, filename) {
   if (sec <= 0) return 0;
   const layerHeight = parseLayerHeightFromFilename(filename);
   const layerScale = Math.max(0.3, Math.min(1.5, layerHeight / 0.2));
-  return Math.max(0.5, round1(sec * 0.012667 * layerScale));
+  return Math.max(0.5, round2(sec * 0.012667 * layerScale));
 }
 
 function getPrintSpoolUsages(print) {
@@ -2642,10 +2664,10 @@ function getPrintSpoolUsages(print) {
   if (Array.isArray(print.spoolUsages) && print.spoolUsages.length > 0) {
     return print.spoolUsages
       .filter(u => u && u.spoolId && Number(u.grams || 0) > 0)
-      .map(u => ({ spoolId: String(u.spoolId), grams: round1(Number(u.grams)) }));
+      .map(u => ({ spoolId: String(u.spoolId), grams: round2(Number(u.grams)) }));
   }
   if (print.spoolId && Number(print.actualGrams || 0) > 0) {
-    return [{ spoolId: String(print.spoolId), grams: round1(Number(print.actualGrams)) }];
+    return [{ spoolId: String(print.spoolId), grams: round2(Number(print.actualGrams)) }];
   }
   return [];
 }
@@ -2659,7 +2681,7 @@ function adjustSpoolsForPrintUsages(spools, usages, sign, opts = {}) {
     if (opts.respectUserEditedAt && opts.printTimestamp && Number(opts.printTimestamp) < Number(target.userEditedAt || 0)) {
       continue;
     }
-    target.remainingWeight = Math.max(0, round1(Number(target.remainingWeight || 0) + sign * Number(u.grams)));
+    target.remainingWeight = Math.max(0, round2(Number(target.remainingWeight || 0) + sign * Number(u.grams)));
   }
 }
 
@@ -2740,7 +2762,7 @@ function resolveSlotForPrint(fileMeta, filename, ev = null) {
 }
 
 function buildSpoolUsagesForPrint(totalActualGrams, snap, fileMeta, filename, ev = null, progressPct = 100) {
-  const totalGrams = round1(Number(totalActualGrams || 0));
+  const totalGrams = round2(Number(totalActualGrams || 0));
 
   // Priority #1: Exact per-filament breakdown from Elegoo Slicer start_upload logs (includes flushing volumes)
   const rawBreakdown = Array.isArray(fileMeta?.filamentBreakdown) ? fileMeta.filamentBreakdown : null;
@@ -2757,18 +2779,18 @@ function buildSpoolUsagesForPrint(totalActualGrams, snap, fileMeta, filename, ev
       }
       const bySpool = new Map();
       for (const entry of validEntries) {
-        const scaledGrams = round1(Number(entry.grams) * scale);
+        const scaledGrams = round2(Number(entry.grams) * scale);
         if (scaledGrams <= 0) continue;
         const sp = state.spools.find(s => Number(s.slot) === Number(entry.slot)) || state.spools[0];
         if (!sp) continue;
-        bySpool.set(sp.id, round1((bySpool.get(sp.id) || 0) + scaledGrams));
+        bySpool.set(sp.id, round2((bySpool.get(sp.id) || 0) + scaledGrams));
       }
       const usages = Array.from(bySpool.entries())
         .map(([spoolId, grams]) => ({ spoolId, grams }))
         .filter(u => u.grams > 0)
         .sort((a, b) => b.grams - a.grams);
       if (usages.length > 0) {
-        const exactTotalGrams = round1(usages.reduce((a, u) => a + u.grams, 0));
+        const exactTotalGrams = round2(usages.reduce((a, u) => a + u.grams, 0));
         return {
           spoolId: usages[0].spoolId,
           spoolUsages: usages.length > 1 ? usages : undefined,
@@ -2795,23 +2817,23 @@ function buildSpoolUsagesForPrint(totalActualGrams, snap, fileMeta, filename, ev
       const totalSec = entries.reduce((acc, [, sec]) => acc + sec, 0);
       const rawAlloc = entries.map(([slotNum, sec]) => ({
         slotNum,
-        grams: round1((totalGrams * sec) / totalSec)
+        grams: round2((totalGrams * sec) / totalSec)
       }));
-      const allocSum = round1(rawAlloc.reduce((a, x) => a + x.grams, 0));
-      const diff = round1(totalGrams - allocSum);
+      const allocSum = round2(rawAlloc.reduce((a, x) => a + x.grams, 0));
+      const diff = round2(totalGrams - allocSum);
       if (diff !== 0) {
         let largest = rawAlloc[0];
         for (const item of rawAlloc) {
           if (item.grams > largest.grams) largest = item;
         }
-        largest.grams = Math.max(0, round1(largest.grams + diff));
+        largest.grams = Math.max(0, round2(largest.grams + diff));
       }
       const bySpool = new Map();
       for (const item of rawAlloc) {
         if (item.grams <= 0) continue;
         const sp = state.spools.find(s => Number(s.slot) === item.slotNum) || state.spools[0];
         if (!sp) continue;
-        bySpool.set(sp.id, round1((bySpool.get(sp.id) || 0) + item.grams));
+        bySpool.set(sp.id, round2((bySpool.get(sp.id) || 0) + item.grams));
       }
       const usages = Array.from(bySpool.entries())
         .map(([spoolId, grams]) => ({ spoolId, grams }))
@@ -2860,14 +2882,14 @@ function reconcileExistingPrintsAndSpools() {
       const newPct = Math.round(snapProg);
       const fm = findCachedFileMeta(p.filename, p.filename, null);
       const baseGrams = Number(fm?.totalFilamentUsed ?? p.totalEstimatedGrams ?? p.actualGrams ?? 0);
-      const newPrintGrams = round1((baseGrams * newPct) / 100);
-      const purgeGrams = round1(Number(p.startPurgeGrams || 0));
+      const newPrintGrams = round2((baseGrams * newPct) / 100);
+      const purgeGrams = round2(Number(p.startPurgeGrams || 0));
       const purgeSpoolId = String(p.startPurgeSpoolId || p.spoolId || "");
       const prevActual = Number(p.actualGrams || 0);
-      const prevPrintGrams = Math.max(0, round1(prevActual - purgeGrams));
+      const prevPrintGrams = Math.max(0, round2(prevActual - purgeGrams));
       const oldUsages = p.gramsDeducted ? getPrintSpoolUsages(p) : [];
-      const newActual = Math.max(0.1, round1(newPrintGrams + purgeGrams));
-      const refund = round1(prevActual - newActual);
+      const newActual = Math.max(0.1, round2(newPrintGrams + purgeGrams));
+      const refund = round2(prevActual - newActual);
       p.status = 3;
       p.progressPct = newPct;
       if (Array.isArray(p.spoolUsages) && p.spoolUsages.length > 0 && prevPrintGrams > 0) {
@@ -2875,13 +2897,13 @@ function reconcileExistingPrintsAndSpools() {
           const baseU = u.spoolId === purgeSpoolId ? Math.max(0, Number(u.grams || 0) - purgeGrams) : Number(u.grams || 0);
           return {
             spoolId: u.spoolId,
-            grams: round1((baseU * newPrintGrams) / prevPrintGrams)
+            grams: round2((baseU * newPrintGrams) / prevPrintGrams)
           };
         });
-        const sumScaled = round1(baseScaled.reduce((a, x) => a + x.grams, 0));
-        const diffScaled = round1(newPrintGrams - sumScaled);
+        const sumScaled = round2(baseScaled.reduce((a, x) => a + x.grams, 0));
+        const diffScaled = round2(newPrintGrams - sumScaled);
         if (diffScaled !== 0 && baseScaled[0]) {
-          baseScaled[0].grams = Math.max(0, round1(baseScaled[0].grams + diffScaled));
+          baseScaled[0].grams = Math.max(0, round2(baseScaled[0].grams + diffScaled));
         }
         const applied = applyStartPurgeToUsageResult(
           { spoolId: baseScaled[0]?.spoolId || p.spoolId, spoolUsages: baseScaled.filter(u => u.grams > 0) },
@@ -2914,11 +2936,11 @@ function reconcileExistingPrintsAndSpools() {
       let recoveredGrams = 0;
       const metaGrams = Number(fileMeta?.totalFilamentUsed ?? fileMeta?.totalFilamentUsedGrams ?? 0);
       if (metaGrams > 0) {
-        recoveredGrams = round1(metaGrams);
+        recoveredGrams = round2(metaGrams);
       } else {
         const durSec = parseSlicerTimeSecFromFilename(p.filename) || Number(p.duration || 0);
         if (durSec > 0) {
-          recoveredGrams = round1(estimateFilamentGramsFromDuration(durSec, p.filename));
+          recoveredGrams = round2(estimateFilamentGramsFromDuration(durSec, p.filename));
         }
       }
       if (recoveredGrams > 0) {
@@ -3152,7 +3174,7 @@ async function recoverMissingPrintsFromSnapshots(sn, nowMs = Date.now()) {
     let totalFilamentUsedGrams = Number(fileMeta?.totalFilamentUsed ?? fileMeta?.totalFilamentUsedGrams ?? 0);
     if (totalFilamentUsedGrams <= 0) {
       const lenMm = Number(fileMeta?.totalFilamentUsedLength ?? 0);
-      if (lenMm > 0) totalFilamentUsedGrams = round1((lenMm / 1000) * 2.98);
+      if (lenMm > 0) totalFilamentUsedGrams = round2((lenMm / 1000) * 2.98);
     }
     if (totalFilamentUsedGrams <= 0) {
       const slicerSec = parseSlicerTimeSecFromFilename(g.baseFilename);
@@ -3213,7 +3235,7 @@ async function recoverMissingPrintsFromSnapshots(sn, nowMs = Date.now()) {
       }
     }
 
-    const actualGrams = round1((totalFilamentUsedGrams * progressPct) / 100);
+    const actualGrams = round2((totalFilamentUsedGrams * progressPct) / 100);
     const evHint = g.fileCreateTimeSec ? { file_create_time: g.fileCreateTimeSec } : null;
     const printEndTs = endMs || g.lastActiveMs || nowMs;
     const snapHint = {
@@ -3257,7 +3279,7 @@ async function recoverMissingPrintsFromSnapshots(sn, nowMs = Date.now()) {
       ...(applied.spoolUsages ? { spoolUsages: applied.spoolUsages } : {}),
       ...(usageRes.exactSlicerBreakdown ? { exactSlicerBreakdown: true } : {}),
       ...(applied.startPurgeGrams !== 0 ? { startPurgeGrams: applied.startPurgeGrams, startPurgeSpoolId: applied.startPurgeSpoolId } : {}),
-      totalEstimatedGrams: round1(totalFilamentUsedGrams),
+      totalEstimatedGrams: round2(totalFilamentUsedGrams),
       progressPct,
       actualGrams: finalActualGrams,
       gramsDeducted: true,
@@ -3395,7 +3417,7 @@ function recoverMissedPrintsFromFileCache(nowMs = Date.now()) {
     let totalFilamentUsedGrams = Number(cand.entry.totalFilamentUsed ?? cand.entry.totalFilamentUsedGrams ?? 0);
     if (totalFilamentUsedGrams <= 0) {
       const lenMm = Number(cand.entry.totalFilamentUsedLength ?? 0);
-      if (lenMm > 0) totalFilamentUsedGrams = round1((lenMm / 1000) * 2.98);
+      if (lenMm > 0) totalFilamentUsedGrams = round2((lenMm / 1000) * 2.98);
     }
     if (totalFilamentUsedGrams <= 0 && estPrintSec > 0) {
       totalFilamentUsedGrams = estimateFilamentGramsFromDuration(estPrintSec, cand.baseFilename);
@@ -3403,7 +3425,7 @@ function recoverMissedPrintsFromFileCache(nowMs = Date.now()) {
     }
     if (totalFilamentUsedGrams <= 0) continue;
 
-    const actualGrams = round1((totalFilamentUsedGrams * progressPct) / 100);
+    const actualGrams = round2((totalFilamentUsedGrams * progressPct) / 100);
     const slotUsed = resolveSlotForPrint(cand.entry, cand.baseFilename, { file_create_time: String(cand.createTimeSec) }) || 1;
     const targetSpool = state.spools.find(s => Number(s.slot) === Number(slotUsed)) || state.spools[0];
     const baseUsage = { spoolId: targetSpool ? targetSpool.id : "", spoolUsages: undefined };
@@ -3427,7 +3449,7 @@ function recoverMissedPrintsFromFileCache(nowMs = Date.now()) {
       ...(lastSlot ? { lastSlot } : {}),
       ...(applied.spoolUsages ? { spoolUsages: applied.spoolUsages } : {}),
       ...(applied.startPurgeGrams !== 0 ? { startPurgeGrams: applied.startPurgeGrams, startPurgeSpoolId: applied.startPurgeSpoolId } : {}),
-      totalEstimatedGrams: round1(totalFilamentUsedGrams),
+      totalEstimatedGrams: round2(totalFilamentUsedGrams),
       progressPct,
       actualGrams: finalActualGrams,
       gramsDeducted: true,
@@ -3616,7 +3638,7 @@ async function syncWithElegooCloud(showFeedback = false) {
       if (totalFilamentUsedGrams <= 0) {
         const lenMm = Number(fileMeta?.totalFilamentUsedLength ?? ev?.totalFilamentUsedLength ?? 0);
         if (lenMm > 0) {
-          totalFilamentUsedGrams = round1((lenMm / 1000) * 2.98);
+          totalFilamentUsedGrams = round2((lenMm / 1000) * 2.98);
         }
       }
 
@@ -3629,7 +3651,7 @@ async function syncWithElegooCloud(showFeedback = false) {
         if (estSec > 0) {
           const layerHeight = parseLayerHeightFromFilename(baseFilename);
           const layerScale = Math.max(0.3, Math.min(1.5, layerHeight / 0.2));
-          totalFilamentUsedGrams = Math.max(0.5, round1(estSec * 0.012667 * layerScale));
+          totalFilamentUsedGrams = Math.max(0.5, round2(estSec * 0.012667 * layerScale));
           isEstimatedFromTime = true;
         }
       }
@@ -3667,7 +3689,7 @@ async function syncWithElegooCloud(showFeedback = false) {
         anyCloudStateChanged = true;
       }
 
-      const actualGrams = round1((totalFilamentUsedGrams * progressPct) / 100);
+      const actualGrams = round2((totalFilamentUsedGrams * progressPct) / 100);
       const usageRes = buildSpoolUsagesForPrint(actualGrams, snapshot, fileMeta, filename, ev, progressPct);
       const finalActualGrams = usageRes.exactSlicerBreakdown && usageRes.exactTotalGrams > 0
         ? usageRes.exactTotalGrams
@@ -3698,11 +3720,11 @@ async function syncWithElegooCloud(showFeedback = false) {
         if (!existingSnapPrint.userEditedPrint) {
           const prevActual = Number(existingSnapPrint.actualGrams || 0);
           const oldUsages = existingSnapPrint.gramsDeducted ? getPrintSpoolUsages(existingSnapPrint) : [];
-          const existingPurgeGrams = round1(Number(existingSnapPrint.startPurgeGrams || 0));
+          const existingPurgeGrams = round2(Number(existingSnapPrint.startPurgeGrams || 0));
           const existingPurgeSpoolId = String(existingSnapPrint.startPurgeSpoolId || existingSnapPrint.spoolId || spoolId || "");
           existingSnapPrint.status = taskStatus;
           existingSnapPrint.progressPct = progressPct;
-          existingSnapPrint.totalEstimatedGrams = round1(totalFilamentUsedGrams);
+          existingSnapPrint.totalEstimatedGrams = round2(totalFilamentUsedGrams);
           existingSnapPrint.estimatedFromTime = isEstimatedFromTime;
           existingSnapPrint.gramsDeducted = true;
           if (usageRes.exactSlicerBreakdown && !existingSnapPrint.spoolManuallyEdited) {
@@ -3710,15 +3732,15 @@ async function syncWithElegooCloud(showFeedback = false) {
           }
           let newUsages;
           if (existingSnapPrint.spoolManuallyEdited) {
-            const targetTotal = Math.max(0.1, round1(finalActualGrams + existingPurgeGrams));
+            const targetTotal = Math.max(0.1, round2(finalActualGrams + existingPurgeGrams));
             if (Array.isArray(existingSnapPrint.spoolUsages) && existingSnapPrint.spoolUsages.length > 0 && prevActual > 0) {
               newUsages = existingSnapPrint.spoolUsages.map(u => ({
                 spoolId: u.spoolId,
-                grams: round1((Number(u.grams || 0) * targetTotal) / prevActual)
+                grams: round2((Number(u.grams || 0) * targetTotal) / prevActual)
               }));
-              const sumS = round1(newUsages.reduce((a, x) => a + x.grams, 0));
-              const diffS = round1(targetTotal - sumS);
-              if (diffS !== 0 && newUsages[0]) newUsages[0].grams = Math.max(0, round1(newUsages[0].grams + diffS));
+              const sumS = round2(newUsages.reduce((a, x) => a + x.grams, 0));
+              const diffS = round2(targetTotal - sumS);
+              if (diffS !== 0 && newUsages[0]) newUsages[0].grams = Math.max(0, round2(newUsages[0].grams + diffS));
               existingSnapPrint.spoolUsages = newUsages.filter(u => u.grams > 0);
             } else {
               const spId = existingSnapPrint.spoolId || spoolId;
@@ -3768,7 +3790,7 @@ async function syncWithElegooCloud(showFeedback = false) {
           ...(applied.spoolUsages ? { spoolUsages: applied.spoolUsages } : {}),
           ...(usageRes.exactSlicerBreakdown ? { exactSlicerBreakdown: true } : {}),
           ...(applied.startPurgeGrams !== 0 ? { startPurgeGrams: applied.startPurgeGrams, startPurgeSpoolId: applied.startPurgeSpoolId } : {}),
-          totalEstimatedGrams: round1(totalFilamentUsedGrams),
+          totalEstimatedGrams: round2(totalFilamentUsedGrams),
           progressPct,
           actualGrams: applied.finalActualGrams,
           gramsDeducted: true,
@@ -3921,7 +3943,7 @@ function renderCanvasSlots() {
         <div class="slot-spool-name" title="${escapeHtml(spool.name)}">${escapeHtml(spool.name)}</div>
 
         <div class="slot-weight-line">
-          ${round1(spool.remainingWeight)} g <small>/ ${round1(spool.initialWeight)} g</small>
+          ${formatGrams(spool.remainingWeight, currentDisplayPrecision.spoolDecimals)} g <small>/ ${formatInitialWeight(spool.initialWeight, currentDisplayPrecision.spoolDecimals)} g</small>
         </div>
 
         <div class="progress-bar-track">
@@ -3985,8 +4007,8 @@ function renderInventoryGrid() {
           </div>
 
           <div class="inv-weight-row">
-            <span>${escapeHtml(t("badgeRemaining"))} <strong style="color:var(--cyan)">${round1(spool.remainingWeight)} g</strong></span>
-            <span style="color:var(--text-muted)">${escapeHtml(t("badgeOfWeight", { weight: round1(spool.initialWeight) }))}</span>
+            <span>${escapeHtml(t("badgeRemaining"))} <strong style="color:var(--cyan)">${formatGrams(spool.remainingWeight, currentDisplayPrecision.spoolDecimals)} g</strong></span>
+            <span style="color:var(--text-muted)">${escapeHtml(t("badgeOfWeight", { weight: formatInitialWeight(spool.initialWeight, currentDisplayPrecision.spoolDecimals) }))}</span>
           </div>
 
           <div class="progress-bar-track">
@@ -4073,13 +4095,14 @@ function renderHistoryList() {
       const spoolLabelText = isMulti
         ? usages.map(u => {
             const sp = state.spools.find(s => s.id === u.spoolId);
-            return `${sp ? sp.name : u.spoolId} (${round1(u.grams)}g)`;
+            return `${sp ? sp.name : u.spoolId} (${formatGrams(u.grams, currentDisplayPrecision.historyDecimals, { keepSubGram: true })}g)`;
           }).join(" + ")
         : spoolName;
 
-      const gramsText = `-${round1(p.actualGrams)} g`;
-      const spVal = round1(Number(p.startPurgeGrams || 0));
-      const spLabel = spVal > 0 ? `+${spVal}` : `${spVal}`;
+      const gramsText = `-${formatGrams(p.actualGrams, currentDisplayPrecision.historyDecimals, { keepSubGram: true })} g`;
+      const spVal = round2(Number(p.startPurgeGrams || 0));
+      const spFormatted = formatGrams(Math.abs(spVal), currentDisplayPrecision.historyDecimals, { keepSubGram: true });
+      const spLabel = spVal > 0 ? `+${spFormatted}` : `-${spFormatted}`;
       const startPurgeTagHtml = !isPurge && spVal !== 0
         ? `<span>•</span><span class="badge-start-purge">${escapeHtml(t("startPurgeTag", { grams: spLabel }))}</span>`
         : "";
@@ -4131,9 +4154,9 @@ function recalcSpoolRemainingForNewBase(origInitial, origRemaining, newInitial) 
   const oRem = Number(origRemaining);
   const nInit = Number(newInitial);
   if (!Number.isFinite(oInit) || !Number.isFinite(oRem) || !Number.isFinite(nInit)) {
-    return Number.isFinite(oRem) ? Math.max(0, round1(oRem)) : 0;
+    return Number.isFinite(oRem) ? Math.max(0, round2(oRem)) : 0;
   }
-  return Math.max(0, round1(oRem + (nInit - oInit)));
+  return Math.max(0, round2(oRem + (nInit - oInit)));
 }
 
 window.openEditSpoolModal = function (spoolId = null) {
@@ -4188,7 +4211,7 @@ function buildSpoolOptionsHtml(selectedId = "") {
     .map(s => {
       const slotTag = s.slot >= 1 && s.slot <= 4 ? `[Slot A${s.slot}] ` : t("archiveTag");
       const sel = s.id === selectedId ? " selected" : "";
-      return `<option value="${s.id}"${sel}>${slotTag}${escapeHtml(s.name)} (${round1(s.remainingWeight)}g)</option>`;
+      return `<option value="${s.id}"${sel}>${slotTag}${escapeHtml(s.name)} (${formatGrams(s.remainingWeight, currentDisplayPrecision.spoolDecimals)}g)</option>`;
     })
     .join("");
 }
@@ -4201,7 +4224,7 @@ function syncActualGramsFromMultiRows() {
   rowsWrap.querySelectorAll(".multi-spool-grams").forEach(inp => {
     sum += parseFloat(String(inp.value).replace(",", ".")) || 0;
   });
-  actualInp.value = round1(sum);
+  actualInp.value = round2(sum);
 }
 
 function renderMultiSpoolRows(rows = []) {
@@ -4211,7 +4234,7 @@ function renderMultiSpoolRows(rows = []) {
     .map(r => `
       <div class="multi-spool-row">
         <select class="multi-spool-select">${buildSpoolOptionsHtml(r.spoolId || "")}</select>
-        <input type="number" class="multi-spool-grams" min="0" max="10000" step="0.1" value="${round1(r.grams || 0)}" />
+        <input type="number" class="multi-spool-grams" min="0" max="10000" step="0.1" value="${round2(r.grams || 0)}" />
         <button type="button" class="btn btn-glass btn-danger-hover btn-xs btn-remove-multi" title="Rimuovi">✕</button>
       </div>
     `)
@@ -4246,8 +4269,8 @@ function setPrintMultiMode(enabled, initialRows = null) {
       const actual = parseFloat(document.getElementById("print-actual-grams").value) || 0;
       const firstId = singleSelect.value || state.spools[0]?.id || "";
       const secondSpool = state.spools.find(s => s.id !== firstId && s.slot >= 1 && s.slot <= 4) || state.spools.find(s => s.id !== firstId) || state.spools[0];
-      const firstG = round1(actual / 2);
-      const secondG = Math.max(0, round1(actual - firstG));
+      const firstG = round2(actual / 2);
+      const secondG = Math.max(0, round2(actual - firstG));
       renderMultiSpoolRows([
         { spoolId: firstId, grams: firstG },
         { spoolId: secondSpool ? secondSpool.id : firstId, grams: secondG }
@@ -4327,8 +4350,8 @@ function updateQuickPurgePreview() {
     previewEl.innerHTML = "";
     return;
   }
-  const after = Math.max(0, round1(Number(sp.remainingWeight || 0) - g));
-  previewEl.innerHTML = t("purgePreviewAfter", { grams: after });
+  const after = Math.max(0, round2(Number(sp.remainingWeight || 0) - g));
+  previewEl.innerHTML = t("purgePreviewAfter", { grams: formatGrams(after, currentDisplayPrecision.spoolDecimals) });
 }
 
 window.deletePrintRecord = async function (printId) {
@@ -4438,6 +4461,7 @@ function bindEvents() {
   const btnSlicerResync = document.getElementById("btn-slicer-resync");
   if (btnSlicerResync) {
     btnSlicerResync.addEventListener("click", async () => {
+      document.getElementById("modal-settings")?.classList.add("hidden");
       if (syncIntervalId) {
         clearInterval(syncIntervalId);
         syncIntervalId = null;
@@ -4569,6 +4593,7 @@ function bindEvents() {
   });
 
   document.getElementById("btn-logout").addEventListener("click", async () => {
+    document.getElementById("modal-settings")?.classList.add("hidden");
     if (syncIntervalId) clearInterval(syncIntervalId);
     saveBrowserSession(null);
     try { localStorage.removeItem(QR_PAIRED_STORAGE_KEY); } catch {}
@@ -4664,9 +4689,9 @@ function bindEvents() {
         existing.name = name;
         existing.material = material;
         existing.color = normalizeColorHex(color);
-        existing.initialWeight = round1(initialWeight);
-        existing.remainingWeight = round1(remainingWeight);
-        existing.manualRemainingWeight = round1(remainingWeight);
+        existing.initialWeight = round2(initialWeight);
+        existing.remainingWeight = round2(remainingWeight);
+        existing.manualRemainingWeight = round2(remainingWeight);
         existing.userEdited = true;
         existing.userEditedAt = Date.now();
         existing.userEditVersion = Number(existing.userEditVersion || 0) + 1;
@@ -4678,9 +4703,9 @@ function bindEvents() {
         material,
         slot,
         color: normalizeColorHex(color),
-        initialWeight: round1(initialWeight),
-        remainingWeight: round1(remainingWeight),
-        manualRemainingWeight: round1(remainingWeight),
+        initialWeight: round2(initialWeight),
+        remainingWeight: round2(remainingWeight),
+        manualRemainingWeight: round2(remainingWeight),
         userEdited: true,
         userEditedAt: Date.now(),
         userEditVersion: 1,
@@ -4715,7 +4740,7 @@ function bindEvents() {
   const recalcPrintModalGrams = () => {
     const tot = parseFloat(totGramsInp.value) || 0;
     const pct = Math.max(0, Math.min(100, parseFloat(pctInp.value) || 0));
-    actualGramsInp.value = round1((tot * pct) / 100);
+    actualGramsInp.value = round2((tot * pct) / 100);
   };
 
   totGramsInp.addEventListener("input", recalcPrintModalGrams);
@@ -4779,18 +4804,18 @@ function bindEvents() {
             if (g > 0.05) {
               const slotNum = idx + 1;
               const sp = state.spools.find(s => Number(s.slot) === slotNum) || state.spools[0];
-              if (sp) activeEntries.push({ spoolId: sp.id, grams: round1(g) });
+              if (sp) activeEntries.push({ spoolId: sp.id, grams: round2(g) });
             }
           });
           if (activeEntries.length >= 2) {
             const combinedBySpool = new Map();
             for (const entry of activeEntries) {
-              combinedBySpool.set(entry.spoolId, round1((combinedBySpool.get(entry.spoolId) || 0) + entry.grams));
+              combinedBySpool.set(entry.spoolId, round2((combinedBySpool.get(entry.spoolId) || 0) + entry.grams));
             }
             parsedMultiRows = Array.from(combinedBySpool.entries()).map(([spoolId, grams]) => ({ spoolId, grams }));
-            sumGrams = round1(parsedMultiRows.reduce((a, x) => a + x.grams, 0));
+            sumGrams = round2(parsedMultiRows.reduce((a, x) => a + x.grams, 0));
           } else {
-            sumGrams = round1(rawTokens.filter(v => v > 0).reduce((a, b) => a + b, 0));
+            sumGrams = round2(rawTokens.filter(v => v > 0).reduce((a, b) => a + b, 0));
           }
         }
         if (sumGrams <= 0 && totalMatch && totalMatch[1]) {
@@ -4798,7 +4823,7 @@ function bindEvents() {
             .split(/[;,\s]+/)
             .map(v => parseFloat(v))
             .filter(v => !isNaN(v) && v > 0);
-          sumGrams = round1(parts.reduce((a, b) => a + b, 0));
+          sumGrams = round2(parts.reduce((a, b) => a + b, 0));
         }
 
         if (sumGrams > 0) {
@@ -4821,7 +4846,7 @@ function bindEvents() {
     const id = document.getElementById("print-id").value;
     const filename = document.getElementById("print-filename").value.trim();
     const status = Number(document.getElementById("print-status").value || 1);
-    const totalEstimatedGrams = round1(parseFloat(totGramsInp.value) || 0);
+    const totalEstimatedGrams = round2(parseFloat(totGramsInp.value) || 0);
     const progressPct = Math.max(1, Math.min(100, Math.round(parseFloat(pctInp.value) || 100)));
     const isMulti = Boolean(document.getElementById("print-multi-toggle")?.checked);
 
@@ -4830,9 +4855,9 @@ function bindEvents() {
       const bySpool = new Map();
       document.querySelectorAll("#print-multi-rows .multi-spool-row").forEach(row => {
         const sid = row.querySelector(".multi-spool-select")?.value || "";
-        const g = round1(parseFloat(String(row.querySelector(".multi-spool-grams")?.value || "0").replace(",", ".")) || 0);
+        const g = round2(parseFloat(String(row.querySelector(".multi-spool-grams")?.value || "0").replace(",", ".")) || 0);
         if (sid && g > 0) {
-          bySpool.set(sid, round1((bySpool.get(sid) || 0) + g));
+          bySpool.set(sid, round2((bySpool.get(sid) || 0) + g));
         }
       });
       newUsages = Array.from(bySpool.entries()).map(([spoolId, grams]) => ({ spoolId, grams }));
@@ -4842,7 +4867,7 @@ function bindEvents() {
       }
     } else {
       const spoolId = document.getElementById("print-spool-select").value;
-      const actualGramsSingle = round1(parseFloat(actualGramsInp.value) || 0);
+      const actualGramsSingle = round2(parseFloat(actualGramsInp.value) || 0);
       if (spoolId && actualGramsSingle > 0) {
         newUsages = [{ spoolId, grams: actualGramsSingle }];
       }
@@ -4850,8 +4875,8 @@ function bindEvents() {
 
     const primarySpoolId = newUsages[0]?.spoolId || document.getElementById("print-spool-select").value || "";
     const actualGrams = newUsages.length > 0
-      ? round1(newUsages.reduce((a, u) => a + u.grams, 0))
-      : round1(parseFloat(actualGramsInp.value) || 0);
+      ? round2(newUsages.reduce((a, u) => a + u.grams, 0))
+      : round2(parseFloat(actualGramsInp.value) || 0);
 
     if (id) {
       const existing = state.prints.find(p => p.id === id);
@@ -4934,6 +4959,7 @@ function bindEvents() {
   const btnMobileQr = document.getElementById("btn-mobile-qr");
   if (btnMobileQr) {
     btnMobileQr.addEventListener("click", () => {
+      document.getElementById("modal-settings")?.classList.add("hidden");
       if (!state.auth.token) {
         showToast(t("errNotLoggedInQr"), "error");
         return;
@@ -4947,33 +4973,57 @@ function bindEvents() {
   const btnTheme = document.getElementById("btn-theme-settings");
   if (btnTheme) {
     btnTheme.addEventListener("click", () => {
+      document.getElementById("modal-settings")?.classList.add("hidden");
       syncThemeModalInputs(currentUiTheme);
       document.getElementById("modal-theme").classList.remove("hidden");
     });
   }
+
+  const syncPrecisionButtons = () => {
+    document.querySelectorAll(".precision-btn").forEach(btn => {
+      const target = btn.dataset.target;
+      const dec = Number(btn.dataset.decimals);
+      const cur = target === "history" ? currentDisplayPrecision.historyDecimals : currentDisplayPrecision.spoolDecimals;
+      btn.classList.toggle("active", dec === cur);
+    });
+  };
+
+  document.querySelectorAll(".precision-btn").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const target = btn.dataset.target;
+      const dec = normalizeDisplayDecimals(btn.dataset.decimals);
+      saveDisplayPrecision({
+        spoolDecimals: target === "spool" ? dec : currentDisplayPrecision.spoolDecimals,
+        historyDecimals: target === "history" ? dec : currentDisplayPrecision.historyDecimals
+      });
+      syncPrecisionButtons();
+      renderAll();
+    });
+  });
 
   const updatePurgeLControls = (rawL) => {
     const lVal = Math.max(0, Math.min(2000, Math.round(Number(rawL) || 0)));
     const refund = computeSlicerStartPurgeRefundGrams(lVal);
     const summaryEl = document.getElementById("purge-l-summary");
     if (summaryEl) {
-      summaryEl.innerHTML = t("purgeLSummary", { grams: refund });
+      summaryEl.innerHTML = t("purgeLSummary", { grams: refund.toFixed(2) });
     }
     document.querySelectorAll(".purge-l-btn").forEach(btn => {
       btn.classList.toggle("active", Number(btn.dataset.l) === lVal);
     });
   };
 
-  const btnPurgeSettings = document.getElementById("btn-purge-settings");
-  if (btnPurgeSettings) {
-    btnPurgeSettings.addEventListener("click", () => {
+  const btnAppSettings = document.getElementById("btn-app-settings");
+  if (btnAppSettings) {
+    btnAppSettings.addEventListener("click", () => {
       const ps = normalizePurgeSettings(state.purgeSettings);
       const lInp = document.getElementById("setting-start-purge-l");
       if (lInp) lInp.value = ps.startPurgeL;
       const infoBox = document.getElementById("purge-info-box");
       if (infoBox) infoBox.classList.add("hidden");
       updatePurgeLControls(ps.startPurgeL);
-      document.getElementById("modal-purge-settings").classList.remove("hidden");
+      syncPrecisionButtons();
+      document.getElementById("modal-settings").classList.remove("hidden");
     });
   }
 
@@ -5008,7 +5058,6 @@ function bindEvents() {
         startPurgeL: document.getElementById("setting-start-purge-l").value,
         updatedAt: Date.now()
       });
-      document.getElementById("modal-purge-settings").classList.add("hidden");
       const saved = await savePersistentState();
       if (saved) showToast(t("toastPurgeSettingsSaved"), "success");
       else showToast(t("errSaveServer"), "error");
@@ -5033,7 +5082,7 @@ function bindEvents() {
     formQuickPurge.addEventListener("submit", async (e) => {
       e.preventDefault();
       const spoolId = document.getElementById("quick-purge-spool").value;
-      const grams = round1(parseFloat(String(document.getElementById("quick-purge-grams").value || "0").replace(",", ".")) || 0);
+      const grams = round2(parseFloat(String(document.getElementById("quick-purge-grams").value || "0").replace(",", ".")) || 0);
       const note = String(document.getElementById("quick-purge-note").value || "").trim();
       if (!spoolId || !(grams > 0)) {
         showToast(t("errInvalidPurgeGrams"), "error");
@@ -5123,6 +5172,58 @@ function bindEvents() {
 
 function round1(num) {
   return Math.round((Number(num) + Number.EPSILON) * 10) / 10;
+}
+
+function round2(num) {
+  return Math.round((Number(num) + Number.EPSILON) * 100) / 100;
+}
+
+const DISPLAY_PRECISION_STORAGE_KEY = "yfm_display_precision";
+
+function normalizeDisplayDecimals(val) {
+  const n = Number(val);
+  return n === 1 || n === 2 ? n : 0;
+}
+
+function loadDisplayPrecision() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(DISPLAY_PRECISION_STORAGE_KEY) || "null");
+    return {
+      spoolDecimals: normalizeDisplayDecimals(raw?.spoolDecimals),
+      historyDecimals: normalizeDisplayDecimals(raw?.historyDecimals)
+    };
+  } catch {
+    return { spoolDecimals: 0, historyDecimals: 0 };
+  }
+}
+
+let currentDisplayPrecision = loadDisplayPrecision();
+
+function saveDisplayPrecision(next) {
+  currentDisplayPrecision = {
+    spoolDecimals: normalizeDisplayDecimals(next?.spoolDecimals),
+    historyDecimals: normalizeDisplayDecimals(next?.historyDecimals)
+  };
+  try {
+    localStorage.setItem(DISPLAY_PRECISION_STORAGE_KEY, JSON.stringify(currentDisplayPrecision));
+  } catch {}
+}
+
+function formatGrams(value, decimals = 0, opts = {}) {
+  const num = round2(value);
+  const d = normalizeDisplayDecimals(decimals);
+  if (d === 0) {
+    if (opts.keepSubGram && num !== 0 && Math.abs(num) < 0.5) {
+      return String(num);
+    }
+    return String(Math.round(num));
+  }
+  return num.toFixed(d);
+}
+
+function formatInitialWeight(value, decimals = 0) {
+  const num = round2(value);
+  return Number.isInteger(num) ? String(Math.round(num)) : formatGrams(num, decimals);
 }
 
 function escapeHtml(str) {

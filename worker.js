@@ -312,7 +312,7 @@ export class FilamentStore {
                 target.material = storedSpool.material;
                 target.color = storedSpool.color;
                 target.initialWeight = storedSpool.initialWeight;
-                target.remainingWeight = Math.max(0, round1(Number(storedSpool.remainingWeight || 0) - newlyDeducted));
+                target.remainingWeight = Math.max(0, round2(Number(storedSpool.remainingWeight || 0) - newlyDeducted));
                 target.manualRemainingWeight = storedSpool.manualRemainingWeight;
                 target.userEdited = true;
                 target.userEditedAt = storedSpool.userEditedAt;
@@ -621,6 +621,10 @@ function round1(num) {
   return Math.round((Number(num) + Number.EPSILON) * 10) / 10;
 }
 
+function round2(num) {
+  return Math.round((Number(num) + Number.EPSILON) * 100) / 100;
+}
+
 const COLOR_NAMES_IT = {
   "#FFFFFF": "Bianco",
   "#F5F7FA": "Bianco",
@@ -652,7 +656,7 @@ const FIXED_EXTRA_START_PURGE_GRAMS = 0.3;
 function computeSlicerStartPurgeRefundGrams(lValue) {
   const l = Math.max(0, Math.min(2000, Math.round(Number(lValue) || 0)));
   if (l <= 67) return 0;
-  return round1((l - 67) * 0.003);
+  return round2((l - 67) * 0.003);
 }
 
 const DEFAULT_PURGE_SETTINGS = {
@@ -782,7 +786,7 @@ function resolveStartPurgeForNewPrint(state, usageRes, snap, fileMeta, printTime
       const rebootedAtStart = bootAt > 0 && snapStart > 0 && Math.abs(bootAt - snapStart) <= 120000;
       if (!rebootedAtStart && (snap.initialTrayReloaded === false || (hasPrePrintTray && initialSlotNum >= 1 && snap.prePrintTraySlot === initialSlotNum))) {
         return ps.skippedStartPurgeRefundGrams > 0
-          ? { grams: round1(-ps.skippedStartPurgeRefundGrams), spoolId: initialSpool.id }
+          ? { grams: round2(-ps.skippedStartPurgeRefundGrams), spoolId: initialSpool.id }
           : { grams: 0, spoolId: "" };
       }
       return ps.startPurgeGrams > 0 ? { grams: ps.startPurgeGrams, spoolId: initialSpool.id } : { grams: 0, spoolId: "" };
@@ -819,7 +823,7 @@ function resolveStartPurgeForNewPrint(state, usageRes, snap, fileMeta, printTime
         (prevEntry.entryType !== "purge" && Number(prevEntry.status) !== 1);
       if (prevLeftFilamentLoaded && !rebootedSincePrev && prevSlot >= 1 && prevSlot <= 4 && Number(initialSpool.slot) === prevSlot) {
         return ps.skippedStartPurgeRefundGrams > 0
-          ? { grams: round1(-ps.skippedStartPurgeRefundGrams), spoolId: initialSpool.id }
+          ? { grams: round2(-ps.skippedStartPurgeRefundGrams), spoolId: initialSpool.id }
           : { grams: 0, spoolId: "" };
       }
     }
@@ -829,12 +833,12 @@ function resolveStartPurgeForNewPrint(state, usageRes, snap, fileMeta, printTime
 }
 
 function applyStartPurgeToUsageResult(usageRes, baseActualGrams, purgeInfo) {
-  const baseGrams = round1(Number(baseActualGrams || 0));
+  const baseGrams = round2(Number(baseActualGrams || 0));
   const baseUsages = Array.isArray(usageRes?.spoolUsages) && usageRes.spoolUsages.length > 0
-    ? usageRes.spoolUsages.map(u => ({ spoolId: String(u.spoolId), grams: round1(Number(u.grams || 0)) })).filter(u => u.spoolId && u.grams > 0)
+    ? usageRes.spoolUsages.map(u => ({ spoolId: String(u.spoolId), grams: round2(Number(u.grams || 0)) })).filter(u => u.spoolId && u.grams > 0)
     : (usageRes?.spoolId && baseGrams > 0 ? [{ spoolId: String(usageRes.spoolId), grams: baseGrams }] : []);
 
-  const purgeGrams = round1(Number(purgeInfo?.grams || 0));
+  const purgeGrams = round2(Number(purgeInfo?.grams || 0));
   const purgeSpoolId = String(purgeInfo?.spoolId || "");
   if (purgeGrams === 0 || !purgeSpoolId) {
     return {
@@ -850,7 +854,7 @@ function applyStartPurgeToUsageResult(usageRes, baseActualGrams, purgeInfo) {
   if (purgeGrams > 0) {
     const existing = baseUsages.find(u => u.spoolId === purgeSpoolId);
     if (existing) {
-      existing.grams = round1(existing.grams + purgeGrams);
+      existing.grams = round2(existing.grams + purgeGrams);
     } else {
       baseUsages.push({ spoolId: purgeSpoolId, grams: purgeGrams });
     }
@@ -858,15 +862,15 @@ function applyStartPurgeToUsageResult(usageRes, baseActualGrams, purgeInfo) {
   } else {
     const target = baseUsages.find(u => u.spoolId === purgeSpoolId) || baseUsages[0];
     if (target) {
-      const actualRefund = Math.min(Math.abs(purgeGrams), Math.max(0, round1(target.grams - 0.1)));
+      const actualRefund = Math.min(Math.abs(purgeGrams), Math.max(0, round2(target.grams - 0.1)));
       if (actualRefund > 0) {
-        target.grams = round1(target.grams - actualRefund);
-        appliedDelta = round1(-actualRefund);
+        target.grams = round2(target.grams - actualRefund);
+        appliedDelta = round2(-actualRefund);
       }
     }
   }
   baseUsages.sort((a, b) => b.grams - a.grams);
-  const finalActualGrams = round1(baseUsages.reduce((a, u) => a + u.grams, 0));
+  const finalActualGrams = round2(baseUsages.reduce((a, u) => a + u.grams, 0));
   return {
     spoolId: baseUsages[0]?.spoolId || usageRes?.spoolId || "",
     spoolUsages: baseUsages.length > 1 ? baseUsages : undefined,
@@ -1201,7 +1205,7 @@ function estimateFilamentGramsFromDuration(durSec, filename) {
   if (sec <= 0) return 0;
   const layerHeight = parseLayerHeightFromFilename(filename);
   const layerScale = Math.max(0.3, Math.min(1.5, layerHeight / 0.2));
-  return Math.max(0.5, round1(sec * 0.012667 * layerScale));
+  return Math.max(0.5, round2(sec * 0.012667 * layerScale));
 }
 
 const TERMINAL_PRINT_STATES = new Set([
@@ -1586,7 +1590,7 @@ async function recoverMissingPrintsFromSnapshots(state, opts = {}) {
     let totalFilamentUsedGrams = Number(fileMeta?.totalFilamentUsed ?? fileMeta?.totalFilamentUsedGrams ?? 0);
     if (totalFilamentUsedGrams <= 0) {
       const lenMm = Number(fileMeta?.totalFilamentUsedLength ?? 0);
-      if (lenMm > 0) totalFilamentUsedGrams = round1((lenMm / 1000) * 2.98);
+      if (lenMm > 0) totalFilamentUsedGrams = round2((lenMm / 1000) * 2.98);
     }
     if (totalFilamentUsedGrams <= 0) {
       const slicerSec = parseSlicerTimeSecFromFilename(g.baseFilename);
@@ -1647,7 +1651,7 @@ async function recoverMissingPrintsFromSnapshots(state, opts = {}) {
       }
     }
 
-    const actualGrams = round1((totalFilamentUsedGrams * progressPct) / 100);
+    const actualGrams = round2((totalFilamentUsedGrams * progressPct) / 100);
     const evHint = g.fileCreateTimeSec ? { file_create_time: g.fileCreateTimeSec } : null;
     const printEndTs = endMs || g.lastActiveMs || nowMs;
     const snapHint = {
@@ -1692,7 +1696,7 @@ async function recoverMissingPrintsFromSnapshots(state, opts = {}) {
       ...(applied.spoolUsages ? { spoolUsages: applied.spoolUsages } : {}),
       ...(usageRes.exactSlicerBreakdown ? { exactSlicerBreakdown: true } : {}),
       ...(applied.startPurgeGrams !== 0 ? { startPurgeGrams: applied.startPurgeGrams, startPurgeSpoolId: applied.startPurgeSpoolId } : {}),
-      totalEstimatedGrams: round1(totalFilamentUsedGrams),
+      totalEstimatedGrams: round2(totalFilamentUsedGrams),
       progressPct,
       actualGrams: finalActualGrams,
       gramsDeducted: true,
@@ -1713,10 +1717,10 @@ function getPrintSpoolUsages(print) {
   if (Array.isArray(print.spoolUsages) && print.spoolUsages.length > 0) {
     return print.spoolUsages
       .filter(u => u && u.spoolId && Number(u.grams || 0) > 0)
-      .map(u => ({ spoolId: String(u.spoolId), grams: round1(Number(u.grams)) }));
+      .map(u => ({ spoolId: String(u.spoolId), grams: round2(Number(u.grams)) }));
   }
   if (print.spoolId && Number(print.actualGrams || 0) > 0) {
-    return [{ spoolId: String(print.spoolId), grams: round1(Number(print.actualGrams)) }];
+    return [{ spoolId: String(print.spoolId), grams: round2(Number(print.actualGrams)) }];
   }
   return [];
 }
@@ -1731,9 +1735,9 @@ function adjustSpoolsForPrintUsages(spools, usages, sign, opts = {}) {
       continue;
     }
     const g = Number(u.grams);
-    target.remainingWeight = Math.max(0, round1(Number(target.remainingWeight || 0) + sign * g));
+    target.remainingWeight = Math.max(0, round2(Number(target.remainingWeight || 0) + sign * g));
     if (opts.newlyDeductedBySpool) {
-      opts.newlyDeductedBySpool[target.id] = round1((opts.newlyDeductedBySpool[target.id] || 0) - sign * g);
+      opts.newlyDeductedBySpool[target.id] = round2((opts.newlyDeductedBySpool[target.id] || 0) - sign * g);
     }
   }
 }
@@ -1815,7 +1819,7 @@ function resolveSlotForPrint(state, fileMeta, filename, ev = null) {
 }
 
 function buildSpoolUsagesForPrint(state, totalActualGrams, snap, fileMeta, filename, ev = null, progressPct = 100) {
-  const totalGrams = round1(Number(totalActualGrams || 0));
+  const totalGrams = round2(Number(totalActualGrams || 0));
 
   // Priority #1: Exact per-filament breakdown from Elegoo Slicer start_upload logs (includes flushing volumes)
   const rawBreakdown = Array.isArray(fileMeta?.filamentBreakdown) ? fileMeta.filamentBreakdown : null;
@@ -1832,18 +1836,18 @@ function buildSpoolUsagesForPrint(state, totalActualGrams, snap, fileMeta, filen
       }
       const bySpool = new Map();
       for (const entry of validEntries) {
-        const scaledGrams = round1(Number(entry.grams) * scale);
+        const scaledGrams = round2(Number(entry.grams) * scale);
         if (scaledGrams <= 0) continue;
         const sp = state.spools.find(s => Number(s.slot) === Number(entry.slot)) || state.spools[0];
         if (!sp) continue;
-        bySpool.set(sp.id, round1((bySpool.get(sp.id) || 0) + scaledGrams));
+        bySpool.set(sp.id, round2((bySpool.get(sp.id) || 0) + scaledGrams));
       }
       const usages = Array.from(bySpool.entries())
         .map(([spoolId, grams]) => ({ spoolId, grams }))
         .filter(u => u.grams > 0)
         .sort((a, b) => b.grams - a.grams);
       if (usages.length > 0) {
-        const exactTotalGrams = round1(usages.reduce((a, u) => a + u.grams, 0));
+        const exactTotalGrams = round2(usages.reduce((a, u) => a + u.grams, 0));
         return {
           spoolId: usages[0].spoolId,
           spoolUsages: usages.length > 1 ? usages : undefined,
@@ -1870,23 +1874,23 @@ function buildSpoolUsagesForPrint(state, totalActualGrams, snap, fileMeta, filen
       const totalSec = entries.reduce((acc, [, sec]) => acc + sec, 0);
       const rawAlloc = entries.map(([slotNum, sec]) => ({
         slotNum,
-        grams: round1((totalGrams * sec) / totalSec)
+        grams: round2((totalGrams * sec) / totalSec)
       }));
-      const allocSum = round1(rawAlloc.reduce((a, x) => a + x.grams, 0));
-      const diff = round1(totalGrams - allocSum);
+      const allocSum = round2(rawAlloc.reduce((a, x) => a + x.grams, 0));
+      const diff = round2(totalGrams - allocSum);
       if (diff !== 0) {
         let largest = rawAlloc[0];
         for (const item of rawAlloc) {
           if (item.grams > largest.grams) largest = item;
         }
-        largest.grams = Math.max(0, round1(largest.grams + diff));
+        largest.grams = Math.max(0, round2(largest.grams + diff));
       }
       const bySpool = new Map();
       for (const item of rawAlloc) {
         if (item.grams <= 0) continue;
         const sp = state.spools.find(s => Number(s.slot) === item.slotNum) || state.spools[0];
         if (!sp) continue;
-        bySpool.set(sp.id, round1((bySpool.get(sp.id) || 0) + item.grams));
+        bySpool.set(sp.id, round2((bySpool.get(sp.id) || 0) + item.grams));
       }
       const usages = Array.from(bySpool.entries())
         .map(([spoolId, grams]) => ({ spoolId, grams }))
@@ -1936,14 +1940,14 @@ function reconcileExistingPrintsAndSpools(state, newlyDeductedBySpool = null) {
       const newPct = Math.round(snapProg);
       const fm = findCachedFileMeta(state, p.filename, p.filename, null);
       const baseGrams = Number(fm?.totalFilamentUsed ?? p.totalEstimatedGrams ?? p.actualGrams ?? 0);
-      const newPrintGrams = round1((baseGrams * newPct) / 100);
-      const purgeGrams = round1(Number(p.startPurgeGrams || 0));
+      const newPrintGrams = round2((baseGrams * newPct) / 100);
+      const purgeGrams = round2(Number(p.startPurgeGrams || 0));
       const purgeSpoolId = String(p.startPurgeSpoolId || p.spoolId || "");
       const prevActual = Number(p.actualGrams || 0);
-      const prevPrintGrams = Math.max(0, round1(prevActual - purgeGrams));
+      const prevPrintGrams = Math.max(0, round2(prevActual - purgeGrams));
       const oldUsages = p.gramsDeducted ? getPrintSpoolUsages(p) : [];
-      const newActual = Math.max(0.1, round1(newPrintGrams + purgeGrams));
-      const refund = round1(prevActual - newActual);
+      const newActual = Math.max(0.1, round2(newPrintGrams + purgeGrams));
+      const refund = round2(prevActual - newActual);
       p.status = 3;
       p.progressPct = newPct;
       if (Array.isArray(p.spoolUsages) && p.spoolUsages.length > 0 && prevPrintGrams > 0) {
@@ -1951,13 +1955,13 @@ function reconcileExistingPrintsAndSpools(state, newlyDeductedBySpool = null) {
           const baseU = u.spoolId === purgeSpoolId ? Math.max(0, Number(u.grams || 0) - purgeGrams) : Number(u.grams || 0);
           return {
             spoolId: u.spoolId,
-            grams: round1((baseU * newPrintGrams) / prevPrintGrams)
+            grams: round2((baseU * newPrintGrams) / prevPrintGrams)
           };
         });
-        const sumScaled = round1(baseScaled.reduce((a, x) => a + x.grams, 0));
-        const diffScaled = round1(newPrintGrams - sumScaled);
+        const sumScaled = round2(baseScaled.reduce((a, x) => a + x.grams, 0));
+        const diffScaled = round2(newPrintGrams - sumScaled);
         if (diffScaled !== 0 && baseScaled[0]) {
-          baseScaled[0].grams = Math.max(0, round1(baseScaled[0].grams + diffScaled));
+          baseScaled[0].grams = Math.max(0, round2(baseScaled[0].grams + diffScaled));
         }
         const applied = applyStartPurgeToUsageResult(
           { spoolId: baseScaled[0]?.spoolId || p.spoolId, spoolUsages: baseScaled.filter(u => u.grams > 0) },
@@ -1993,11 +1997,11 @@ function reconcileExistingPrintsAndSpools(state, newlyDeductedBySpool = null) {
       let recoveredGrams = 0;
       const metaGrams = Number(fileMeta?.totalFilamentUsed ?? fileMeta?.totalFilamentUsedGrams ?? 0);
       if (metaGrams > 0) {
-        recoveredGrams = round1(metaGrams);
+        recoveredGrams = round2(metaGrams);
       } else {
         const durSec = parseSlicerTimeSecFromFilename(p.filename) || Number(p.duration || 0);
         if (durSec > 0) {
-          recoveredGrams = round1(estimateFilamentGramsFromDuration(durSec, p.filename));
+          recoveredGrams = round2(estimateFilamentGramsFromDuration(durSec, p.filename));
         }
       }
       if (recoveredGrams > 0) {
@@ -2183,7 +2187,7 @@ function recoverMissedPrintsFromFileCache(state, opts = {}) {
     let totalFilamentUsedGrams = Number(cand.entry.totalFilamentUsed ?? cand.entry.totalFilamentUsedGrams ?? 0);
     if (totalFilamentUsedGrams <= 0) {
       const lenMm = Number(cand.entry.totalFilamentUsedLength ?? 0);
-      if (lenMm > 0) totalFilamentUsedGrams = round1((lenMm / 1000) * 2.98);
+      if (lenMm > 0) totalFilamentUsedGrams = round2((lenMm / 1000) * 2.98);
     }
     if (totalFilamentUsedGrams <= 0 && estPrintSec > 0) {
       totalFilamentUsedGrams = estimateFilamentGramsFromDuration(estPrintSec, cand.baseFilename);
@@ -2191,7 +2195,7 @@ function recoverMissedPrintsFromFileCache(state, opts = {}) {
     }
     if (totalFilamentUsedGrams <= 0) continue;
 
-    const actualGrams = round1((totalFilamentUsedGrams * progressPct) / 100);
+    const actualGrams = round2((totalFilamentUsedGrams * progressPct) / 100);
     const slotUsed = resolveSlotForPrint(state, cand.entry, cand.baseFilename, { file_create_time: String(cand.createTimeSec) }) || 1;
     const targetSpool = state.spools.find(s => Number(s.slot) === Number(slotUsed)) || state.spools[0];
     const baseUsage = { spoolId: targetSpool ? targetSpool.id : "", spoolUsages: undefined };
@@ -2215,7 +2219,7 @@ function recoverMissedPrintsFromFileCache(state, opts = {}) {
       ...(lastSlot ? { lastSlot } : {}),
       ...(applied.spoolUsages ? { spoolUsages: applied.spoolUsages } : {}),
       ...(applied.startPurgeGrams !== 0 ? { startPurgeGrams: applied.startPurgeGrams, startPurgeSpoolId: applied.startPurgeSpoolId } : {}),
-      totalEstimatedGrams: round1(totalFilamentUsedGrams),
+      totalEstimatedGrams: round2(totalFilamentUsedGrams),
       progressPct,
       actualGrams: finalActualGrams,
       gramsDeducted: true,
@@ -2720,7 +2724,7 @@ async function syncAccountWithElegooCloud(env, accountKey) {
     let totalFilamentUsedGrams = Number(fileMeta?.totalFilamentUsed ?? ev?.totalFilamentUsed ?? 0);
     if (totalFilamentUsedGrams <= 0) {
       const lenMm = Number(fileMeta?.totalFilamentUsedLength ?? ev?.totalFilamentUsedLength ?? 0);
-      if (lenMm > 0) totalFilamentUsedGrams = round1((lenMm / 1000) * 2.98);
+      if (lenMm > 0) totalFilamentUsedGrams = round2((lenMm / 1000) * 2.98);
     }
 
     // Fallback for prints sent via LAN from ElegooSlicer that do not appear in Cloud local-file/page
@@ -2732,7 +2736,7 @@ async function syncAccountWithElegooCloud(env, accountKey) {
       if (estSec > 0) {
         const layerHeight = parseLayerHeightFromFilename(baseFilename);
         const layerScale = Math.max(0.3, Math.min(1.5, layerHeight / 0.2));
-        totalFilamentUsedGrams = Math.max(0.5, round1(estSec * 0.012667 * layerScale));
+        totalFilamentUsedGrams = Math.max(0.5, round2(estSec * 0.012667 * layerScale));
         isEstimatedFromTime = true;
       }
     }
@@ -2767,7 +2771,7 @@ async function syncAccountWithElegooCloud(env, accountKey) {
       changed = true;
     }
 
-    const actualGrams = round1((totalFilamentUsedGrams * progressPct) / 100);
+    const actualGrams = round2((totalFilamentUsedGrams * progressPct) / 100);
     const usageRes = buildSpoolUsagesForPrint(state, actualGrams, snapshot, fileMeta, filename, ev, progressPct);
     const finalActualGrams = usageRes.exactSlicerBreakdown && usageRes.exactTotalGrams > 0
       ? usageRes.exactTotalGrams
@@ -2798,11 +2802,11 @@ async function syncAccountWithElegooCloud(env, accountKey) {
       if (!existingSnapPrint.userEditedPrint) {
         const prevActual = Number(existingSnapPrint.actualGrams || 0);
         const oldUsages = existingSnapPrint.gramsDeducted ? getPrintSpoolUsages(existingSnapPrint) : [];
-        const existingPurgeGrams = round1(Number(existingSnapPrint.startPurgeGrams || 0));
+        const existingPurgeGrams = round2(Number(existingSnapPrint.startPurgeGrams || 0));
         const existingPurgeSpoolId = String(existingSnapPrint.startPurgeSpoolId || existingSnapPrint.spoolId || spoolId || "");
         existingSnapPrint.status = taskStatus;
         existingSnapPrint.progressPct = progressPct;
-        existingSnapPrint.totalEstimatedGrams = round1(totalFilamentUsedGrams);
+        existingSnapPrint.totalEstimatedGrams = round2(totalFilamentUsedGrams);
         existingSnapPrint.estimatedFromTime = isEstimatedFromTime;
         existingSnapPrint.gramsDeducted = true;
         if (usageRes.exactSlicerBreakdown && !existingSnapPrint.spoolManuallyEdited) {
@@ -2810,15 +2814,15 @@ async function syncAccountWithElegooCloud(env, accountKey) {
         }
         let newUsages;
         if (existingSnapPrint.spoolManuallyEdited) {
-          const targetTotal = Math.max(0.1, round1(finalActualGrams + existingPurgeGrams));
+          const targetTotal = Math.max(0.1, round2(finalActualGrams + existingPurgeGrams));
           if (Array.isArray(existingSnapPrint.spoolUsages) && existingSnapPrint.spoolUsages.length > 0 && prevActual > 0) {
             newUsages = existingSnapPrint.spoolUsages.map(u => ({
               spoolId: u.spoolId,
-              grams: round1((Number(u.grams || 0) * targetTotal) / prevActual)
+              grams: round2((Number(u.grams || 0) * targetTotal) / prevActual)
             }));
-            const sumS = round1(newUsages.reduce((a, x) => a + x.grams, 0));
-            const diffS = round1(targetTotal - sumS);
-            if (diffS !== 0 && newUsages[0]) newUsages[0].grams = Math.max(0, round1(newUsages[0].grams + diffS));
+            const sumS = round2(newUsages.reduce((a, x) => a + x.grams, 0));
+            const diffS = round2(targetTotal - sumS);
+            if (diffS !== 0 && newUsages[0]) newUsages[0].grams = Math.max(0, round2(newUsages[0].grams + diffS));
             existingSnapPrint.spoolUsages = newUsages.filter(u => u.grams > 0);
           } else {
             const spId = existingSnapPrint.spoolId || spoolId;
@@ -2868,7 +2872,7 @@ async function syncAccountWithElegooCloud(env, accountKey) {
         ...(applied.spoolUsages ? { spoolUsages: applied.spoolUsages } : {}),
         ...(usageRes.exactSlicerBreakdown ? { exactSlicerBreakdown: true } : {}),
         ...(applied.startPurgeGrams !== 0 ? { startPurgeGrams: applied.startPurgeGrams, startPurgeSpoolId: applied.startPurgeSpoolId } : {}),
-        totalEstimatedGrams: round1(totalFilamentUsedGrams),
+        totalEstimatedGrams: round2(totalFilamentUsedGrams),
         progressPct,
         actualGrams: applied.finalActualGrams,
         gramsDeducted: true,
