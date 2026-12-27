@@ -647,7 +647,7 @@ const COLOR_NAMES_IT = {
 const DEFAULT_IGNORED_OLD_TASK_IDS = [];
 
 const FIXED_MANUAL_LOAD_PURGE_GRAMS = 0.2;
-const FIXED_EXTRA_START_PURGE_GRAMS = 0.4;
+const FIXED_EXTRA_START_PURGE_GRAMS = 0.3;
 
 function computeSlicerStartPurgeRefundGrams(lValue) {
   const l = Math.max(0, Math.min(2000, Math.round(Number(lValue) || 0)));
@@ -767,7 +767,7 @@ function resolveStartPurgeForNewPrint(state, usageRes, snap, fileMeta, printTime
     const cutoffTs = pTs > 0 ? pTs : Date.now();
     let prevEntry = null;
     for (const p of state?.prints || []) {
-      if (!p) continue;
+      if (!p || (p.entryType === "purge" && p.purgeSource !== "auto_load")) continue;
       const ts = Number(p.timestamp || 0);
       if (ts > 0 && ts < cutoffTs) {
         if (!prevEntry || ts > Number(prevEntry.timestamp || 0)) {
@@ -790,7 +790,10 @@ function resolveStartPurgeForNewPrint(state, usageRes, snap, fileMeta, printTime
       }
       const bootAt = Number(state?.lastPrinterBootAt || 0);
       const rebootedSincePrev = bootAt > 0 && bootAt > Number(prevEntry.timestamp || 0) + 15000 && (pTs <= 0 || bootAt <= pTs + 60000);
-      if (!rebootedSincePrev && prevSlot >= 1 && prevSlot <= 4 && Number(initialSpool.slot) === prevSlot) {
+      const prevLeftFilamentLoaded =
+        (prevEntry.entryType === "purge" && prevEntry.purgeSource === "auto_load") ||
+        (prevEntry.entryType !== "purge" && Number(prevEntry.status) !== 1);
+      if (prevLeftFilamentLoaded && !rebootedSincePrev && prevSlot >= 1 && prevSlot <= 4 && Number(initialSpool.slot) === prevSlot) {
         return ps.skippedStartPurgeRefundGrams > 0
           ? { grams: round1(-ps.skippedStartPurgeRefundGrams), spoolId: initialSpool.id }
           : { grams: 0, spoolId: "" };

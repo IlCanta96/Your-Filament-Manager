@@ -28,7 +28,7 @@ const COLOR_NAMES_IT = {
 const DEFAULT_IGNORED_OLD_TASK_IDS = [];
 
 const FIXED_MANUAL_LOAD_PURGE_GRAMS = 0.2;
-const FIXED_EXTRA_START_PURGE_GRAMS = 0.4;
+const FIXED_EXTRA_START_PURGE_GRAMS = 0.3;
 
 function computeSlicerStartPurgeRefundGrams(lValue) {
   const l = Math.max(0, Math.min(2000, Math.round(Number(lValue) || 0)));
@@ -148,7 +148,7 @@ function resolveStartPurgeForNewPrint(usageRes, snap, fileMeta, printTimestamp) 
     const cutoffTs = pTs > 0 ? pTs : Date.now();
     let prevEntry = null;
     for (const p of state.prints || []) {
-      if (!p) continue;
+      if (!p || (p.entryType === "purge" && p.purgeSource !== "auto_load")) continue;
       const ts = Number(p.timestamp || 0);
       if (ts > 0 && ts < cutoffTs) {
         if (!prevEntry || ts > Number(prevEntry.timestamp || 0)) {
@@ -171,7 +171,10 @@ function resolveStartPurgeForNewPrint(usageRes, snap, fileMeta, printTimestamp) 
       }
       const bootAt = Number(state.lastPrinterBootAt || 0);
       const rebootedSincePrev = bootAt > 0 && bootAt > Number(prevEntry.timestamp || 0) + 15000 && (pTs <= 0 || bootAt <= pTs + 60000);
-      if (!rebootedSincePrev && prevSlot >= 1 && prevSlot <= 4 && Number(initialSpool.slot) === prevSlot) {
+      const prevLeftFilamentLoaded =
+        (prevEntry.entryType === "purge" && prevEntry.purgeSource === "auto_load") ||
+        (prevEntry.entryType !== "purge" && Number(prevEntry.status) !== 1);
+      if (prevLeftFilamentLoaded && !rebootedSincePrev && prevSlot >= 1 && prevSlot <= 4 && Number(initialSpool.slot) === prevSlot) {
         return ps.skippedStartPurgeRefundGrams > 0
           ? { grams: round1(-ps.skippedStartPurgeRefundGrams), spoolId: initialSpool.id }
           : { grams: 0, spoolId: "" };
@@ -501,7 +504,7 @@ const I18N = {
     hintStartPurgeL: "Stock CC2 = L200. Controlla il valore L nel tuo Start G-code su Elegoo Slicer.",
     purgeLSummary: "Rimborso automatico se spurgo saltato: <strong>-{grams} g</strong>",
     purgeInfoTitle: "Come funziona la compensazione automatica",
-    purgeInfoHtml: "<strong>Compensazione intelligente sempre attiva:</strong><br>• <strong>Extra firmware (+0,4 g fissi)</strong>: aggiunto su cambio colore o riavvio stampante (prime meccanico CC2 non contato dallo slicer).<br>• <strong>Rimborso spurgo saltato (automatico da L)</strong>: se ristampi sullo stesso slot senza spegnere (0 cacchette), rimborsa i grammi contati a vuoto dallo slicer (es. -0,4 g per L200, -0,7 g per L300, -1,0 g per L400).<br>• <strong>Cambio filamento manuale (-0,2 g fissi)</strong>: rilevato automaticamente dal Cloud a stampante ferma.",
+    purgeInfoHtml: "<strong>Compensazione intelligente sempre attiva (logica firmware CC2):</strong><br>• <strong>Extra firmware (+0,3 g fissi)</strong>: aggiunto ad ogni avvio con caricamento filamento (a fine stampa 100% la CC2 scarica sempre il filamento con <code>G180 S9</code>, quindi alla stampa successiva spurga sempre).<br>• <strong>Rimborso spurgo saltato (automatico da L)</strong>: scatta se lo stesso slot era già rimasto caricato in testina (dopo un caricamento manuale o una stampa annullata, senza spegnere) e rimborsa i grammi contati a vuoto dallo slicer (es. -0,4 g per L200, -1,0 g per L400).<br>• <strong>Cambio filamento manuale (-0,2 g fissi)</strong>: rilevato automaticamente dal Cloud a stampante ferma.",
     modalQuickPurgeTitle: "💧 Registra Spurgo Manuale",
     labelQuickPurgePresets: "Scelte rapide",
     labelQuickPurgeGrams: "Grammi di spurgo (g)",
@@ -656,7 +659,7 @@ const I18N = {
     hintStartPurgeL: "Stock CC2 = L200. Check the L value in your Elegoo Slicer Start G-code.",
     purgeLSummary: "Auto-refund when purge is skipped: <strong>-{grams} g</strong>",
     purgeInfoTitle: "How automatic compensation works",
-    purgeInfoHtml: "<strong>Smart compensation is always active:</strong><br>• <strong>Extra firmware prime (+0.4 g fixed)</strong>: added on filament swap or printer restart (CC2 mechanical prime not counted by the slicer).<br>• <strong>Skipped purge refund (auto from L)</strong>: when reprinting on the same slot without restarting (0 poops), refunds what the slicer overcounted (e.g. -0.4 g for L200, -0.7 g for L300, -1.0 g for L400).<br>• <strong>Manual filament load (-0.2 g fixed)</strong>: auto-detected from Cloud while idle.",
+    purgeInfoHtml: "<strong>Smart compensation is always active (CC2 firmware logic):</strong><br>• <strong>Extra firmware prime (+0.3 g fixed)</strong>: added on every print that loads filament (after every 100% completed print the CC2 unloads via <code>G180 S9</code>, so the next print always purges).<br>• <strong>Skipped purge refund (auto from L)</strong>: triggers when the same slot was already left loaded in the extruder (after a manual load or a cancelled print, without restarting) and refunds what the slicer overcounted (e.g. -0.4 g for L200, -1.0 g for L400).<br>• <strong>Manual filament load (-0.2 g fixed)</strong>: auto-detected from Cloud while idle.",
     modalQuickPurgeTitle: "💧 Log Manual Purge",
     labelQuickPurgePresets: "Quick presets",
     labelQuickPurgeGrams: "Purge weight (g)",
