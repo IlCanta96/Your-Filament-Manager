@@ -5006,7 +5006,7 @@ function bindEvents() {
     const refund = computeSlicerStartPurgeRefundGrams(lVal);
     const summaryEl = document.getElementById("purge-l-summary");
     if (summaryEl) {
-      summaryEl.innerHTML = t("purgeLSummary", { grams: refund.toFixed(2) });
+      summaryEl.innerHTML = t("purgeLSummary", { grams: refund.toFixed(1) });
     }
     document.querySelectorAll(".purge-l-btn").forEach(btn => {
       btn.classList.toggle("active", Number(btn.dataset.l) === lVal);
@@ -5181,8 +5181,7 @@ function round2(num) {
 const DISPLAY_PRECISION_STORAGE_KEY = "yfm_display_precision";
 
 function normalizeDisplayDecimals(val) {
-  const n = Number(val);
-  return n === 1 || n === 2 ? n : 0;
+  return Number(val) >= 1 ? 1 : 0;
 }
 
 function loadDisplayPrecision() {
