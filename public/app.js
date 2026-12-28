@@ -4442,7 +4442,17 @@ window.openEditPrintModal = function (printId = null) {
     document.getElementById("print-actual-grams").value = p.actualGrams || 0;
     const stopGroup = document.getElementById("print-stopped-layer-group");
     const stopInp = document.getElementById("print-stopped-layer");
-    if (stopInp) stopInp.value = p.stoppedLayer > 0 ? p.stoppedLayer : "";
+    let initialStoppedLayer = p.stoppedLayer > 0 ? Math.round(p.stoppedLayer) : 0;
+    if (!initialStoppedLayer && Number(p.status) !== 1) {
+      let snap = getLiveSnapshotForTask(p.filename, p.filename, null);
+      if (!snap && p.taskUuid) {
+        snap = Object.values(state.liveSnapshotsByFile || {}).find(s => s && s.taskUuid && s.taskUuid === p.taskUuid) || null;
+      }
+      if (snap && Number(snap.currentLayer || 0) > 0) {
+        initialStoppedLayer = Math.round(Number(snap.currentLayer));
+      }
+    }
+    if (stopInp) stopInp.value = initialStoppedLayer > 0 ? initialStoppedLayer : "";
     if (stopGroup) stopGroup.classList.toggle("hidden", Number(p.status) === 1);
     if (Array.isArray(p.spoolUsages) && p.spoolUsages.length > 1) {
       setPrintMultiMode(true, p.spoolUsages);
@@ -4880,6 +4890,32 @@ function bindEvents() {
   const pctInp = document.getElementById("print-progress-pct");
   const statusInp = document.getElementById("print-status");
   const actualGramsInp = document.getElementById("print-actual-grams");
+  const stopLayerGroup = document.getElementById("print-stopped-layer-group");
+  const stopLayerInp = document.getElementById("print-stopped-layer");
+
+  const applyLayerLookupInPrintModal = (showFeedback = false) => {
+    const statusVal = Number(statusInp.value || 1);
+    const stopLayerVal = Math.round(Number(stopLayerInp?.value || 0));
+    const fn = document.getElementById("print-filename")?.value?.trim() || "";
+    const totG = parseFloat(totGramsInp.value) || 0;
+    if (statusVal !== 1 && stopLayerVal > 0 && fn) {
+      const match = lookupExactLayerGrams(fn, stopLayerVal, 0, totG, null);
+      if (match && match.exactGrams > 0) {
+        actualGramsInp.value = match.exactGrams;
+        if (match.totalLayers > 0) {
+          pctInp.value = Math.max(1, Math.min(99, Math.round((stopLayerVal / match.totalLayers) * 100)));
+        }
+        if (match.spoolUsages && match.spoolUsages.length >= 2) {
+          setPrintMultiMode(true, match.spoolUsages);
+        }
+        if (showFeedback) {
+          showToast(t("toastGcodeLayerRead", { grams: match.exactGrams, layer: stopLayerVal }), "success");
+        }
+        return true;
+      }
+    }
+    return false;
+  };
 
   const recalcPrintModalGrams = () => {
     const tot = parseFloat(totGramsInp.value) || 0;
@@ -4889,10 +4925,23 @@ function bindEvents() {
 
   totGramsInp.addEventListener("input", recalcPrintModalGrams);
   pctInp.addEventListener("input", recalcPrintModalGrams);
+  if (stopLayerInp) {
+    stopLayerInp.addEventListener("input", () => {
+      applyLayerLookupInPrintModal(false);
+    });
+    stopLayerInp.addEventListener("change", () => {
+      applyLayerLookupInPrintModal(false);
+    });
+  }
   statusInp.addEventListener("change", () => {
+    if (stopLayerGroup) {
+      stopLayerGroup.classList.toggle("hidden", statusInp.value === "1");
+    }
     if (statusInp.value === "1") {
       pctInp.value = 100;
       recalcPrintModalGrams();
+    } else {
+      applyLayerLookupInPrintModal(false);
     }
   });
 
@@ -4926,26 +4975,33 @@ function bindEvents() {
 
       try {
         const statusVal = Number(document.getElementById("print-status")?.value || 1);
-        const stopLayerVal = Math.round(Number(document.getElementById("print-stopped-layer")?.value || 0));
-        if (statusVal !== 1 && stopLayerVal > 0 && file.size <= 150 * 1024 * 1024) {
+        let stopLayerVal = Math.round(Number(document.getElementById("print-stopped-layer")?.value || 0));
+        if (statusVal !== 1 && file.size <= 150 * 1024 * 1024) {
           const fullText = await file.text();
           const profile = parseGcodeLayerProfileJs(fullText, file.name);
           if (profile) {
             state.layerProfiles = mergeLayerProfiles([profile], state.layerProfiles);
-            const match = lookupExactLayerGrams(file.name, stopLayerVal, profile.totalLayers, profile.totalGrams, null);
-            if (match && match.exactGrams > 0) {
-              totGramsInp.value = profile.totalGrams;
-              if (profile.totalLayers > 0) {
-                pctInp.value = Math.max(1, Math.min(99, Math.round((stopLayerVal / profile.totalLayers) * 100)));
+            totGramsInp.value = profile.totalGrams;
+            if (stopLayerVal <= 0) {
+              const editId = document.getElementById("print-id")?.value || "";
+              const editingPrint = editId ? state.prints.find(x => x.id === editId) : null;
+              let snap = getLiveSnapshotForTask(file.name, file.name, null);
+              if (!snap && editingPrint?.taskUuid) {
+                snap = Object.values(state.liveSnapshotsByFile || {}).find(s => s && s.taskUuid && s.taskUuid === editingPrint.taskUuid) || null;
               }
-              actualGramsInp.value = match.exactGrams;
-              if (match.spoolUsages && match.spoolUsages.length >= 2) {
-                setPrintMultiMode(true, match.spoolUsages);
+              if (snap && Number(snap.currentLayer || 0) > 0) {
+                stopLayerVal = Math.round(Number(snap.currentLayer));
+                if (stopLayerInp) stopLayerInp.value = stopLayerVal;
               }
-              showToast(t("toastGcodeLayerRead", { grams: match.exactGrams, layer: stopLayerVal }), "success");
+            }
+            if (stopLayerVal > 0 && applyLayerLookupInPrintModal(true)) {
               gcodeFileInput.value = "";
               return;
             }
+            recalcPrintModalGrams();
+            showToast(t("toastGcodeRead", { grams: profile.totalGrams }), "success");
+            gcodeFileInput.value = "";
+            return;
           }
         }
         // Read first 120KB and last 120KB of the .gcode file where Orca/ElegooSlicer writes filament used [g]
@@ -5067,6 +5123,12 @@ function bindEvents() {
         existing.progressPct = progressPct;
         existing.actualGrams = actualGrams;
         existing.gramsDeducted = true;
+        const stopLayerVal = Math.round(Number(document.getElementById("print-stopped-layer")?.value || 0));
+        if (status !== 1 && stopLayerVal > 0) {
+          existing.stoppedLayer = stopLayerVal;
+          const lm = lookupExactLayerGrams(filename, stopLayerVal, 0, totalEstimatedGrams, null);
+          if (lm) existing.exactLayerGcode = true;
+        }
       }
     } else {
       adjustSpoolsForPrintUsages(state.spools, newUsages, -1);
@@ -5568,9 +5630,16 @@ function lookupExactLayerGrams(filename, stoppedLayer, totalLayers, totalEstimat
   }
   if (!profile || !Array.isArray(profile.points) || profile.points.length === 0) return null;
 
-  const maxIdx = Math.max(0, Number(profile.totalLayers || totalLayers || 1) - 1);
-  const curIdx = Math.max(0, Math.min(maxIdx, stopL - 1));
-  const prevIdx = stopL >= 2 ? Math.max(0, Math.min(maxIdx, stopL - 2)) : -1;
+  const lastPtLayer = Number(profile.points[profile.points.length - 1][0] || 0);
+  const profileTotalLayers = Number(profile.totalLayers || totalLayers || 1);
+  const isOneBased = lastPtLayer >= profileTotalLayers;
+  const maxIdx = isOneBased ? lastPtLayer : Math.max(0, profileTotalLayers - 1);
+  const curIdx = isOneBased
+    ? Math.max(0, Math.min(maxIdx, stopL))
+    : Math.max(0, Math.min(maxIdx, stopL - 1));
+  const prevIdx = isOneBased
+    ? Math.max(0, Math.min(maxIdx, stopL - 1))
+    : (stopL >= 2 ? Math.max(0, Math.min(maxIdx, stopL - 2)) : -1);
 
   let evalLayer = curIdx;
   let layerFrac = null;

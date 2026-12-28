@@ -844,9 +844,16 @@ function lookupExactLayerGrams(state, filename, stoppedLayer, totalLayers, total
   }
   if (!profile || !Array.isArray(profile.points) || profile.points.length === 0) return null;
 
-  const maxIdx = Math.max(0, Number(profile.totalLayers || totalLayers || 1) - 1);
-  const curIdx = Math.max(0, Math.min(maxIdx, stopL - 1));
-  const prevIdx = stopL >= 2 ? Math.max(0, Math.min(maxIdx, stopL - 2)) : -1;
+  const lastPtLayer = Number(profile.points[profile.points.length - 1][0] || 0);
+  const profileTotalLayers = Number(profile.totalLayers || totalLayers || 1);
+  const isOneBased = lastPtLayer >= profileTotalLayers;
+  const maxIdx = isOneBased ? lastPtLayer : Math.max(0, profileTotalLayers - 1);
+  const curIdx = isOneBased
+    ? Math.max(0, Math.min(maxIdx, stopL))
+    : Math.max(0, Math.min(maxIdx, stopL - 1));
+  const prevIdx = isOneBased
+    ? Math.max(0, Math.min(maxIdx, stopL - 1))
+    : (stopL >= 2 ? Math.max(0, Math.min(maxIdx, stopL - 2)) : -1);
 
   let evalLayer = curIdx;
   let layerFrac = null;
