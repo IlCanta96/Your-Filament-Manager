@@ -2060,6 +2060,25 @@ function recordSnapshotEntry(snaps, key, prevSnap, params) {
     } else if (!resolvedInitialSlot && activeSlot >= 1 && activeSlot <= 4 && (passedStartPrep || reloadedAtStartNow)) {
       resolvedInitialSlot = Number(activeSlot);
     }
+    const prevLayer = Number(basePrev.currentLayer || 0);
+    const prevDur = Number(basePrev.printDuration || 0);
+    const nextLayer = Math.max(currentLayer, prevLayer);
+    const nextDur = Math.max(printDuration, prevDur);
+    let layerEnteredAtLayer = 0;
+    let layerEnteredAtDurSec = 0;
+    let prevLayerLastDurSec = 0;
+    let layerObservedCount = 0;
+    if (nextLayer > 0 && nextLayer > prevLayer) {
+      layerEnteredAtLayer = nextLayer;
+      layerEnteredAtDurSec = nextDur;
+      prevLayerLastDurSec = (prevLayer > 0 && nextLayer === prevLayer + 1) ? prevDur : 0;
+      layerObservedCount = 1;
+    } else if (nextLayer > 0 && nextLayer === prevLayer) {
+      layerEnteredAtLayer = Number(basePrev.layerEnteredAtLayer || nextLayer);
+      layerEnteredAtDurSec = Number(basePrev.layerEnteredAtDurSec || nextDur);
+      prevLayerLastDurSec = Number(basePrev.prevLayerLastDurSec || 0);
+      layerObservedCount = Number(basePrev.layerObservedCount || 1) + 1;
+    }
     snaps[key] = {
       sessionId: basePrev.sessionId || basePrev.startedAt || basePrev.updatedAt || now,
       startedAtMs: sessionStartMs,
@@ -2068,10 +2087,16 @@ function recordSnapshotEntry(snaps, key, prevSnap, params) {
       fileCreateTime: fileCreateTime || basePrev.fileCreateTime || undefined,
       filename: filename || basePrev.filename || undefined,
       progress: prog > 0 && prog <= 100 ? Math.max(prog, Number(basePrev.progress || 0)) : Number(basePrev.progress || 0),
-      currentLayer: Math.max(currentLayer, Number(basePrev.currentLayer || 0)),
+      currentLayer: nextLayer,
       totalLayer: totalLayer > 0 ? totalLayer : Number(basePrev.totalLayer || 0),
-      printDuration: Math.max(printDuration, Number(basePrev.printDuration || 0)),
+      printDuration: nextDur,
       totalDuration: totalDuration > 0 ? totalDuration : Number(basePrev.totalDuration || 0),
+      ...(layerEnteredAtLayer > 0 ? {
+        layerEnteredAtLayer,
+        layerEnteredAtDurSec,
+        ...(prevLayerLastDurSec > 0 ? { prevLayerLastDurSec } : {}),
+        layerObservedCount
+      } : {}),
       lastRemainingSec: nextRem || undefined,
       wasPaused: Boolean(basePrev.wasPaused || wasPaused),
       initialSlot: resolvedInitialSlot,
@@ -2092,13 +2117,26 @@ function recordSnapshotEntry(snaps, key, prevSnap, params) {
   )) {
     const idleAnchor = (fnUpdateTime > Number(prevSnap.lastPrintingAt || 0) && fnUpdateTime <= now) ? fnUpdateTime : now;
     const isFreshFromPrint = Number(prevSnap.lastPrintingAt || 0) > 0 && (now - Number(prevSnap.lastPrintingAt)) <= 600000;
+    const prevLayer = Number(prevSnap.currentLayer || 0);
+    const prevDur = Number(prevSnap.printDuration || 0);
+    const nextLayer = Math.max(currentLayer, prevLayer);
+    const nextDur = Math.max(printDuration, prevDur);
+    const layerAdvFields = (nextLayer > 0 && nextLayer > prevLayer)
+      ? {
+          layerEnteredAtLayer: nextLayer,
+          layerEnteredAtDurSec: nextDur,
+          ...(prevLayer > 0 && nextLayer === prevLayer + 1 ? { prevLayerLastDurSec: prevDur } : {}),
+          layerObservedCount: 1
+        }
+      : {};
     snaps[key] = {
       ...prevSnap,
+      ...layerAdvFields,
       filename: filename || prevSnap.filename || undefined,
       progress: prog > 0 && prog <= 100 ? Math.max(prog, Number(prevSnap.progress || 0)) : Number(prevSnap.progress || 0),
-      currentLayer: Math.max(currentLayer, Number(prevSnap.currentLayer || 0)),
+      currentLayer: nextLayer,
       totalLayer: totalLayer > 0 ? totalLayer : Number(prevSnap.totalLayer || 0),
-      printDuration: Math.max(printDuration, Number(prevSnap.printDuration || 0)),
+      printDuration: nextDur,
       totalDuration: totalDuration > 0 ? totalDuration : Number(prevSnap.totalDuration || 0),
       activeSlot: activeSlot || prevSnap.activeSlot || undefined,
       reachedComplete: Boolean(prevSnap.reachedComplete || (isReachedComplete && (isFreshFromPrint || Boolean(filename)))),
@@ -3075,6 +3113,10 @@ async function recoverMissingPrintsFromSnapshots(sn, nowMs = Date.now()) {
         progress: 0,
         currentLayer: 0,
         totalLayer: 0,
+        layerEnteredAtLayer: 0,
+        layerEnteredAtDurSec: 0,
+        prevLayerLastDurSec: 0,
+        layerObservedCount: 0,
         printDuration: 0,
         totalDuration: 0,
         lastRemainingSec: 0,
@@ -3100,7 +3142,23 @@ async function recoverMissingPrintsFromSnapshots(sn, nowMs = Date.now()) {
     if (sStart > 0) g.startedAtMs = g.startedAtMs ? Math.min(g.startedAtMs, sStart) : sStart;
     if (!g.taskUuid && snap.taskUuid) g.taskUuid = String(snap.taskUuid);
     g.progress = Math.max(g.progress, Number(snap.progress || 0));
-    g.currentLayer = Math.max(g.currentLayer, Number(snap.currentLayer || 0));
+    const snapCurL = Number(snap.currentLayer || 0);
+    if (snapCurL > g.currentLayer) {
+      g.layerEnteredAtLayer = Number(snap.layerEnteredAtLayer || 0);
+      g.layerEnteredAtDurSec = Number(snap.layerEnteredAtDurSec || 0);
+      g.prevLayerLastDurSec = Number(snap.prevLayerLastDurSec || 0);
+      g.layerObservedCount = Number(snap.layerObservedCount || 0);
+    } else if (snapCurL > 0 && snapCurL === g.currentLayer && Number(snap.layerEnteredAtLayer || 0) === snapCurL) {
+      if (!g.layerEnteredAtLayer || (Number(snap.layerEnteredAtDurSec || 0) > 0 && (!g.layerEnteredAtDurSec || Number(snap.layerEnteredAtDurSec) < g.layerEnteredAtDurSec))) {
+        g.layerEnteredAtLayer = Number(snap.layerEnteredAtLayer);
+        g.layerEnteredAtDurSec = Number(snap.layerEnteredAtDurSec || 0);
+      }
+      if (!g.prevLayerLastDurSec && Number(snap.prevLayerLastDurSec || 0) > 0) {
+        g.prevLayerLastDurSec = Number(snap.prevLayerLastDurSec);
+      }
+      g.layerObservedCount = Math.max(g.layerObservedCount, Number(snap.layerObservedCount || 0));
+    }
+    g.currentLayer = Math.max(g.currentLayer, snapCurL);
     g.totalLayer = Math.max(g.totalLayer, Number(snap.totalLayer || 0));
     g.printDuration = Math.max(g.printDuration, Number(snap.printDuration || 0));
     g.totalDuration = Math.max(g.totalDuration, Number(snap.totalDuration || 0));
@@ -3266,8 +3324,19 @@ async function recoverMissingPrintsFromSnapshots(sn, nowMs = Date.now()) {
       }
     }
 
+    const timingHint = {
+      printDuration: g.printDuration,
+      layerEnteredAtLayer: g.layerEnteredAtLayer,
+      layerEnteredAtDurSec: g.layerEnteredAtDurSec,
+      prevLayerLastDurSec: g.prevLayerLastDurSec,
+      layerObservedCount: g.layerObservedCount,
+      progress: g.progress,
+      lastPrintingAt: g.lastActiveMs,
+      endTimeMs: endMs,
+      wasPaused: g.wasPaused
+    };
     const layerMatch = taskStatus !== 1 && stoppedLayer > 0
-      ? lookupExactLayerGrams(g.baseFilename, stoppedLayer, knownTotalLayers, totalFilamentUsedGrams, fileMeta)
+      ? lookupExactLayerGrams(g.baseFilename, stoppedLayer, knownTotalLayers, totalFilamentUsedGrams, fileMeta, timingHint)
       : null;
     const actualGrams = layerMatch ? layerMatch.exactGrams : round2((totalFilamentUsedGrams * progressPct) / 100);
     const evHint = g.fileCreateTimeSec ? { file_create_time: g.fileCreateTimeSec } : null;
@@ -3319,6 +3388,7 @@ async function recoverMissingPrintsFromSnapshots(sn, nowMs = Date.now()) {
       ...(stoppedLayer > 0 ? { stoppedLayer } : {}),
       ...(knownTotalLayers > 0 ? { totalLayers: knownTotalLayers } : {}),
       ...(layerMatch ? { exactLayerGcode: true } : {}),
+      ...(layerMatch && typeof layerMatch.layerFrac === "number" ? { stoppedLayerFrac: layerMatch.layerFrac } : {}),
       ...(applied.startPurgeGrams !== 0 ? { startPurgeGrams: applied.startPurgeGrams, startPurgeSpoolId: applied.startPurgeSpoolId } : {}),
       totalEstimatedGrams: round2(totalFilamentUsedGrams),
       progressPct,
@@ -3732,8 +3802,19 @@ async function syncWithElegooCloud(showFeedback = false) {
 
       const stoppedLayer = taskStatus !== 1 && snapshot && Number(snapshot.currentLayer || 0) > 0 ? Math.round(Number(snapshot.currentLayer)) : 0;
       const knownTotalLayers = Math.round(Number(snapshot?.totalLayer || fileMeta?.layer || 0));
+      const timingHint = snapshot ? {
+        printDuration: Number(snapshot.printDuration || 0),
+        layerEnteredAtLayer: Number(snapshot.layerEnteredAtLayer || 0),
+        layerEnteredAtDurSec: Number(snapshot.layerEnteredAtDurSec || 0),
+        prevLayerLastDurSec: Number(snapshot.prevLayerLastDurSec || 0),
+        layerObservedCount: Number(snapshot.layerObservedCount || 0),
+        progress: Number(snapshot.progress || 0),
+        lastPrintingAt: Number(snapshot.lastPrintingAt || 0),
+        endTimeMs: endTimeSec > 0 ? endTimeSec * 1000 : 0,
+        wasPaused: Boolean(snapshot.wasPaused)
+      } : null;
       const layerMatch = taskStatus !== 1 && stoppedLayer > 0
-        ? lookupExactLayerGrams(baseFilename, stoppedLayer, knownTotalLayers, totalFilamentUsedGrams, fileMeta)
+        ? lookupExactLayerGrams(baseFilename, stoppedLayer, knownTotalLayers, totalFilamentUsedGrams, fileMeta, timingHint)
         : null;
       const actualGrams = layerMatch ? layerMatch.exactGrams : round2((totalFilamentUsedGrams * progressPct) / 100);
       const usageRes = layerMatch?.spoolUsages
@@ -3777,6 +3858,11 @@ async function syncWithElegooCloud(showFeedback = false) {
           existingSnapPrint.totalEstimatedGrams = round2(totalFilamentUsedGrams);
           existingSnapPrint.estimatedFromTime = isEstimatedFromTime;
           existingSnapPrint.gramsDeducted = true;
+          if (layerMatch) {
+            if (stoppedLayer > 0) existingSnapPrint.stoppedLayer = stoppedLayer;
+            existingSnapPrint.exactLayerGcode = true;
+            if (typeof layerMatch.layerFrac === "number") existingSnapPrint.stoppedLayerFrac = layerMatch.layerFrac;
+          }
           if (usageRes.exactSlicerBreakdown && !existingSnapPrint.spoolManuallyEdited) {
             existingSnapPrint.exactSlicerBreakdown = true;
           }
@@ -3842,6 +3928,7 @@ async function syncWithElegooCloud(showFeedback = false) {
           ...(stoppedLayer > 0 ? { stoppedLayer } : {}),
           ...(knownTotalLayers > 0 ? { totalLayers: knownTotalLayers } : {}),
           ...(layerMatch ? { exactLayerGcode: true } : {}),
+          ...(layerMatch && typeof layerMatch.layerFrac === "number" ? { stoppedLayerFrac: layerMatch.layerFrac } : {}),
           ...(applied.startPurgeGrams !== 0 ? { startPurgeGrams: applied.startPurgeGrams, startPurgeSpoolId: applied.startPurgeSpoolId } : {}),
           totalEstimatedGrams: round2(totalFilamentUsedGrams),
           progressPct,
@@ -5371,7 +5458,20 @@ function normalizeLayerProfile(raw) {
   if (!fileKey || !Array.isArray(raw.points) || raw.points.length === 0) return null;
   const points = raw.points
     .filter(pt => Array.isArray(pt) && pt.length >= 2 && Number.isFinite(Number(pt[0])) && Number.isFinite(Number(pt[1])))
-    .map(pt => [Math.max(0, Math.round(Number(pt[0]))), Math.max(0, round2(Number(pt[1])))])
+    .map(pt => {
+      const l = Math.max(0, Math.round(Number(pt[0])));
+      const g = Math.max(0, round2(Number(pt[1])));
+      if (pt.length >= 4 && Number.isFinite(Number(pt[2])) && Number.isFinite(Number(pt[3]))) {
+        const sec = Math.max(0, Math.round(Number(pt[2]) * 10) / 10);
+        const pct = Math.max(0, Math.min(100, round2(Number(pt[3]))));
+        return [l, g, sec, pct];
+      }
+      if (pt.length >= 3 && Number.isFinite(Number(pt[2]))) {
+        const sec = Math.max(0, Math.round(Number(pt[2]) * 10) / 10);
+        return [l, g, sec];
+      }
+      return [l, g];
+    })
     .sort((a, b) => a[0] - b[0]);
   if (points.length === 0) return null;
   const totalLayers = Math.max(1, Math.round(Number(raw.totalLayers || (points[points.length - 1][0] + 1))));
@@ -5421,26 +5521,35 @@ function mergeLayerProfiles(primaryList, secondaryList) {
     .slice(0, 40);
 }
 
-function interpolateLayerPoints(points, targetLayer) {
-  if (!Array.isArray(points) || points.length === 0) return 0;
+function interpolateLayerColumn(points, targetLayer, colIdx) {
+  if (!Array.isArray(points) || points.length === 0) return null;
   const layer = Math.max(0, Number(targetLayer || 0));
-  if (layer <= points[0][0]) return round2(points[0][1]);
+  const valAt = (pt) => (Array.isArray(pt) && pt.length > colIdx && Number.isFinite(Number(pt[colIdx]))) ? Number(pt[colIdx]) : null;
+  if (layer <= points[0][0]) return valAt(points[0]);
   const last = points[points.length - 1];
-  if (layer >= last[0]) return round2(last[1]);
+  if (layer >= last[0]) return valAt(last);
   for (let i = 1; i < points.length; i++) {
     const p0 = points[i - 1];
     const p1 = points[i];
     if (layer <= p1[0]) {
+      const v0 = valAt(p0);
+      const v1 = valAt(p1);
+      if (v0 === null || v1 === null) return null;
       const span = p1[0] - p0[0];
-      if (span <= 0) return round2(p1[1]);
+      if (span <= 0) return v1;
       const frac = (layer - p0[0]) / span;
-      return round2(p0[1] + (p1[1] - p0[1]) * frac);
+      return v0 + (v1 - v0) * frac;
     }
   }
-  return round2(last[1]);
+  return valAt(last);
 }
 
-function lookupExactLayerGrams(filename, stoppedLayer, totalLayers, totalEstimatedGrams, fileMeta) {
+function interpolateLayerPoints(points, targetLayer) {
+  const v = interpolateLayerColumn(points, targetLayer, 1);
+  return v === null ? 0 : round2(v);
+}
+
+function lookupExactLayerGrams(filename, stoppedLayer, totalLayers, totalEstimatedGrams, fileMeta, timingHint = null) {
   const stopL = Math.round(Number(stoppedLayer || 0));
   if (stopL <= 0) return null;
   const list = Array.isArray(state.layerProfiles) ? state.layerProfiles : [];
@@ -5458,15 +5567,113 @@ function lookupExactLayerGrams(filename, stoppedLayer, totalLayers, totalEstimat
     matchedBy = "fuzzy";
   }
   if (!profile || !Array.isArray(profile.points) || profile.points.length === 0) return null;
-  const evalLayer = Math.max(0, Math.min(Number(profile.totalLayers || totalLayers || 1) - 1, stopL - 1));
-  const exactGrams = interpolateLayerPoints(profile.points, evalLayer);
+
+  const maxIdx = Math.max(0, Number(profile.totalLayers || totalLayers || 1) - 1);
+  const curIdx = Math.max(0, Math.min(maxIdx, stopL - 1));
+  const prevIdx = stopL >= 2 ? Math.max(0, Math.min(maxIdx, stopL - 2)) : -1;
+
+  let evalLayer = curIdx;
+  let layerFrac = null;
+  let fracMethod = "";
+  let scaleFirstLayer = false;
+
+  if (timingHint && typeof timingHint === "object") {
+    const clamp01 = (v) => Math.max(0, Math.min(1, v));
+    const snapDur = Number(timingHint.printDuration || 0);
+    const extraSec = (
+      Number(timingHint.endTimeMs || 0) > 0 &&
+      Number(timingHint.lastPrintingAt || 0) > 0 &&
+      Number(timingHint.endTimeMs) > Number(timingHint.lastPrintingAt) &&
+      !timingHint.wasPaused
+    )
+      ? Math.min(90, (Number(timingHint.endTimeMs) - Number(timingHint.lastPrintingAt)) / 1000)
+      : 0;
+    const stopDurSec = snapDur > 0 ? (snapDur + extraSec) : 0;
+
+    const t0 = prevIdx >= 0 ? interpolateLayerColumn(profile.points, prevIdx, 2) : 0;
+    const t1 = interpolateLayerColumn(profile.points, curIdx, 2);
+    const layerDurSec = (t0 !== null && t1 !== null && t1 > t0) ? (t1 - t0) : 0;
+
+    const b0 = prevIdx >= 0 ? interpolateLayerColumn(profile.points, prevIdx, 3) : 0;
+    const b1 = interpolateLayerColumn(profile.points, curIdx, 3);
+    const bSpan = (b0 !== null && b1 !== null && b1 > b0) ? (b1 - b0) : 0;
+
+    let byteFrac = null;
+    const progVal = Number(timingHint.progress || 0);
+    if (bSpan >= 1.0 && progVal > 0 && progVal < 100) {
+      const pMid = progVal + 0.5;
+      if (pMid >= b0 - 0.5 && pMid <= b1 + 0.5) {
+        byteFrac = clamp01((pMid - b0) / bSpan);
+      }
+    }
+
+    const enteredLayer = Number(timingHint.layerEnteredAtLayer || 0);
+    const enteredDur = Number(timingHint.layerEnteredAtDurSec || 0);
+    const prevLastDur = Number(timingHint.prevLayerLastDurSec || 0);
+
+    let frac = 0.5;
+    if (
+      layerDurSec >= 3 &&
+      enteredLayer === stopL &&
+      enteredDur > 0 &&
+      prevLastDur > 0 &&
+      enteredDur >= prevLastDur &&
+      stopDurSec >= prevLastDur
+    ) {
+      const lowerEntry = Math.max(prevLastDur, enteredDur - layerDurSec);
+      const upperEntry = enteredDur;
+      const entryDur = (lowerEntry + upperEntry) / 2;
+      frac = clamp01((stopDurSec - entryDur) / layerDurSec);
+      fracMethod = "layer_time";
+    } else if (
+      layerDurSec >= 3 &&
+      enteredLayer === stopL &&
+      enteredDur > 0 &&
+      stopDurSec > enteredDur
+    ) {
+      const minElapsed = stopDurSec - enteredDur;
+      const minFrac = clamp01(minElapsed / layerDurSec);
+      if (byteFrac !== null && byteFrac >= minFrac - 0.1) {
+        frac = Math.max(minFrac, byteFrac);
+        fracMethod = "byte_progress";
+      } else if (t0 !== null && t1 !== null && stopDurSec >= t0 && stopDurSec <= t1) {
+        frac = Math.max(minFrac, clamp01((stopDurSec - t0) / layerDurSec));
+        fracMethod = "global_time";
+      } else {
+        frac = clamp01((minElapsed + Math.min(30, layerDurSec * 0.25)) / layerDurSec);
+        fracMethod = "layer_elapsed";
+      }
+    } else if (byteFrac !== null) {
+      frac = byteFrac;
+      fracMethod = "byte_progress";
+    } else if (layerDurSec >= 3 && stopDurSec > 0 && t0 !== null && t1 !== null && stopDurSec >= t0 && stopDurSec <= t1) {
+      frac = clamp01((stopDurSec - t0) / layerDurSec);
+      fracMethod = "global_time";
+    } else {
+      frac = 0.5;
+      fracMethod = "midpoint";
+    }
+
+    layerFrac = round2(frac);
+    if (prevIdx >= 0) {
+      evalLayer = prevIdx + frac;
+    } else {
+      evalLayer = 0;
+      scaleFirstLayer = true;
+    }
+  }
+
+  const exactGrams = scaleFirstLayer
+    ? round2(interpolateLayerPoints(profile.points, 0) * layerFrac)
+    : interpolateLayerPoints(profile.points, evalLayer);
   if (!(exactGrams > 0)) return null;
   let spoolUsages;
   if (profile.byT && typeof profile.byT === "object") {
     const bySpool = new Map();
     let sumT = 0;
     for (const [tKey, pts] of Object.entries(profile.byT)) {
-      const g = interpolateLayerPoints(pts, evalLayer);
+      const gRaw = interpolateLayerPoints(pts, evalLayer);
+      const g = scaleFirstLayer ? round2(gRaw * layerFrac) : gRaw;
       if (g > 0.01) {
         sumT += g;
         const slotNum = Number(tKey) + 1;
@@ -5486,16 +5693,59 @@ function lookupExactLayerGrams(filename, stoppedLayer, totalLayers, totalEstimat
   return {
     exactGrams,
     ...(spoolUsages && spoolUsages.length >= 2 ? { spoolUsages } : {}),
+    ...(layerFrac !== null ? { layerFrac, fracMethod } : {}),
     totalLayers: Number(profile.totalLayers || totalLayers || 0),
     matchedBy
   };
 }
 
+function parseDurationStringSecJs(raw) {
+  let total = 0;
+  const rx = /(\d+(?:\.\d+)?)\s*(d|h|m|s)/gi;
+  let m;
+  while ((m = rx.exec(String(raw || ""))) !== null) {
+    const v = parseFloat(m[1]);
+    if (!Number.isFinite(v)) continue;
+    const u = m[2].toLowerCase();
+    if (u === "d") total += v * 86400;
+    else if (u === "h") total += v * 3600;
+    else if (u === "m") total += v * 60;
+    else if (u === "s") total += v;
+  }
+  return total;
+}
+
+function downsampleLayerPointsJs(rawPts, maxPts) {
+  if (!Array.isArray(rawPts) || rawPts.length === 0) return [];
+  if (rawPts.length <= maxPts) return rawPts;
+  const out = [];
+  const lastIdx = rawPts.length - 1;
+  let prevIdx = -1;
+  for (let i = 0; i < maxPts; i++) {
+    const idx = Math.round((i * lastIdx) / (maxPts - 1));
+    if (idx === prevIdx) continue;
+    prevIdx = idx;
+    out.push(rawPts[idx]);
+  }
+  return out;
+}
+
 function parseGcodeLayerProfileJs(fullText, filename) {
-  const lines = String(fullText || "").split(/\r?\n/);
+  const text = String(fullText || "");
+  const totalBytes = Math.max(1, text.length);
+  const lines = text.split(/\r?\n/);
   const mmByT = [0, 0, 0, 0];
   let relativeE = true;
+  let relativeXYZ = false;
   let lastE = 0;
+  let curX = 0;
+  let curY = 0;
+  let curZ = 0;
+  let curF = 1800;
+  let cumSec = 0;
+  let modelTimeMetaSec = 0;
+  let estTimeMetaSec = 0;
+  let bytesRead = 0;
   let curLayer = -1;
   let curT = 0;
   let layerCountMeta = 0;
@@ -5507,21 +5757,31 @@ function parseGcodeLayerProfileJs(fullText, filename) {
   const snapshots = [];
   const recordSnap = () => {
     if (curLayer < 0) return;
+    const bytePct = Math.min(100, Math.max(0, (bytesRead / totalBytes) * 100));
     if (snapshots.length > 0 && snapshots[snapshots.length - 1][0] === curLayer) {
-      snapshots[snapshots.length - 1] = [curLayer, mmByT[0], mmByT[1], mmByT[2], mmByT[3]];
+      snapshots[snapshots.length - 1] = [curLayer, mmByT[0], mmByT[1], mmByT[2], mmByT[3], cumSec, bytePct];
     } else {
-      snapshots.push([curLayer, mmByT[0], mmByT[1], mmByT[2], mmByT[3]]);
+      snapshots.push([curLayer, mmByT[0], mmByT[1], mmByT[2], mmByT[3], cumSec, bytePct]);
     }
   };
   const parseNums = (s) => String(s || "").split(/[;,\s]+/).map(v => parseFloat(v)).filter(v => Number.isFinite(v));
   for (let i = 0; i < lines.length; i++) {
     const raw = lines[i];
+    bytesRead += raw.length + 1;
     if (!raw) continue;
     if (raw[0] === ";") {
       const ml = raw.match(/^;\s*LAYER:(\d+)/i) || raw.match(/^;\s*layer_num\s*=\s*(\d+)/i);
       if (ml) { recordSnap(); curLayer = parseInt(ml[1], 10); continue; }
       const mc = raw.match(/^;\s*LAYER_COUNT:(\d+)/i);
       if (mc) { layerCountMeta = Math.max(layerCountMeta, parseInt(mc[1], 10)); continue; }
+      const mtIdx = raw.toLowerCase().indexOf("model printing time:");
+      if (mtIdx >= 0) {
+        let sub = raw.slice(mtIdx + 20);
+        const nextSemi = sub.indexOf(";");
+        if (nextSemi >= 0) sub = sub.slice(0, nextSemi);
+        const sec = parseDurationStringSecJs(sub);
+        if (sec > 0) modelTimeMetaSec = sec;
+      }
       const eq = raw.indexOf("=");
       if (eq > 0) {
         if (/filament used \[mm\]/i.test(raw)) footerMm = parseNums(raw.slice(eq + 1));
@@ -5529,6 +5789,10 @@ function parseGcodeLayerProfileJs(fullText, filename) {
         else if (/filament used \[g\]/i.test(raw)) footerGrams = parseNums(raw.slice(eq + 1));
         else if (/filament_density/i.test(raw)) densities = parseNums(raw.slice(eq + 1));
         else if (/filament_diameter/i.test(raw)) diameters = parseNums(raw.slice(eq + 1));
+        else if (/estimated printing time \(normal mode\)/i.test(raw)) {
+          const sec = parseDurationStringSecJs(raw.slice(eq + 1));
+          if (sec > 0) estTimeMetaSec = sec;
+        }
       }
       continue;
     }
@@ -5537,17 +5801,68 @@ function parseGcodeLayerProfileJs(fullText, filename) {
     if (!line) continue;
     const ch = line[0].toUpperCase();
     if (ch === "G") {
-      if ((line[1] === "0" || line[1] === "1") && (line.length === 2 || line[2] === " " || line[2] === "\t")) {
-        const me = line.match(/(?:^|\s)E([+-]?\d+(?:\.\d+)?)/i);
-        if (me) {
-          const ev = parseFloat(me[1]);
-          const delta = relativeE ? ev : ev - lastE;
-          if (!relativeE) lastE = ev;
-          if (curLayer >= 0) mmByT[curT] += delta;
+      if ((line[1] === "0" || line[1] === "1" || line[1] === "2" || line[1] === "3") && (line.length === 2 || line[2] === " " || line[2] === "\t")) {
+        let dx = 0, dy = 0, dz = 0, deltaE = 0, hasE = false;
+        const toks = line.split(/\s+/);
+        for (let k = 1; k < toks.length; k++) {
+          const tok = toks[k];
+          if (tok.length < 2) continue;
+          const ax = tok[0].toUpperCase();
+          if (ax !== "X" && ax !== "Y" && ax !== "Z" && ax !== "E" && ax !== "F") continue;
+          const val = parseFloat(tok.slice(1));
+          if (!Number.isFinite(val)) continue;
+          if (ax === "X") {
+            if (relativeXYZ) { dx = val; curX += val; } else { dx = val - curX; curX = val; }
+          } else if (ax === "Y") {
+            if (relativeXYZ) { dy = val; curY += val; } else { dy = val - curY; curY = val; }
+          } else if (ax === "Z") {
+            if (relativeXYZ) { dz = val; curZ += val; } else { dz = val - curZ; curZ = val; }
+          } else if (ax === "E") {
+            hasE = true;
+            deltaE = relativeE ? val : (val - lastE);
+            if (!relativeE) lastE = val;
+          } else if (ax === "F" && val > 0) {
+            curF = val;
+          }
         }
+        if (curLayer >= 0) {
+          if (hasE) mmByT[curT] += deltaE;
+          if (curF > 0) {
+            const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+            if (dist > 0) cumSec += dist / (curF / 60);
+            else if (hasE && Math.abs(deltaE) > 0) cumSec += Math.abs(deltaE) / (curF / 60);
+          }
+        }
+      } else if (line[1] === "4" && (line.length === 2 || line[2] === " " || line[2] === "\t")) {
+        if (curLayer >= 0) {
+          const toks = line.split(/\s+/);
+          for (let k = 1; k < toks.length; k++) {
+            const tok = toks[k];
+            if (tok.length < 2) continue;
+            const ax = tok[0].toUpperCase();
+            const val = parseFloat(tok.slice(1));
+            if (!Number.isFinite(val) || val <= 0) continue;
+            if (ax === "P") cumSec += val / 1000;
+            else if (ax === "S") cumSec += val;
+          }
+        }
+      } else if (/^G90\b/i.test(line)) {
+        relativeXYZ = false;
+      } else if (/^G91\b/i.test(line)) {
+        relativeXYZ = true;
       } else if (/^G92\b/i.test(line)) {
-        const me = line.match(/(?:^|\s)E([+-]?\d+(?:\.\d+)?)/i);
-        if (me) lastE = parseFloat(me[1]);
+        const toks = line.split(/\s+/);
+        for (let k = 1; k < toks.length; k++) {
+          const tok = toks[k];
+          if (tok.length < 2) continue;
+          const ax = tok[0].toUpperCase();
+          const val = parseFloat(tok.slice(1));
+          if (!Number.isFinite(val)) continue;
+          if (ax === "X") curX = val;
+          else if (ax === "Y") curY = val;
+          else if (ax === "Z") curZ = val;
+          else if (ax === "E") lastE = val;
+        }
       }
     } else if (ch === "M") {
       if (/^M83\b/i.test(line)) relativeE = true;
@@ -5564,6 +5879,7 @@ function parseGcodeLayerProfileJs(fullText, filename) {
             const lv = parseFloat(ml[1]);
             if (lv > 67) mmByT[curT] += lv - 67;
           }
+          cumSec += 60;
         }
       }
     } else if (ch === "T" && line.length <= 3) {
@@ -5589,16 +5905,21 @@ function parseGcodeLayerProfileJs(fullText, filename) {
     const c = Math.max(0.1, slicerTotal - startOverhead) / trackedFinal;
     if (c >= 0.85 && c <= 1.15) scale = c;
   }
+  const targetModelSec = modelTimeMetaSec > 0 ? modelTimeMetaSec : (estTimeMetaSec > 150 ? estTimeMetaSec - 110 : estTimeMetaSec);
+  const rawTotalSec = snapshots.length > 0 ? snapshots[snapshots.length - 1][5] : 0;
+  const timeScale = (targetModelSec > 0 && rawTotalSec > 0) ? (targetModelSec / rawTotalSec) : 1;
   const activeTools = [0, 1, 2, 3].filter(t => mmByT[t] * gPerMm[t] > 0.05);
-  const points = snapshots.map(s => {
+  const rawPoints = snapshots.map(s => {
     let sum = startOverhead;
     for (let t = 0; t < 4; t++) sum += Math.max(0, s[t + 1]) * gPerMm[t] * scale;
-    return [s[0], round2(Math.min(slicerTotal, sum))];
+    return [s[0], round2(Math.min(slicerTotal, sum)), Math.round(s[5] * timeScale * 10) / 10, round2(s[6])];
   });
+  const points = downsampleLayerPointsJs(rawPoints, 250);
   const byT = {};
   if (activeTools.length >= 2) {
     for (const t of activeTools) {
-      byT[String(t)] = snapshots.map(s => [s[0], round2(Math.max(0, s[t + 1]) * gPerMm[t] * scale)]);
+      const tPts = snapshots.map(s => [s[0], round2(Math.max(0, s[t + 1]) * gPerMm[t] * scale)]);
+      byT[String(t)] = downsampleLayerPointsJs(tPts, 120);
     }
   }
   return normalizeLayerProfile({

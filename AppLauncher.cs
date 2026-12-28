@@ -1482,6 +1482,39 @@ namespace YourFilamentManager
             return list.ToArray();
         }
 
+        private static double ParseDurationStringSeconds(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return 0.0;
+            double total = 0.0;
+            var rx = new Regex(@"(\d+(?:\.\d+)?)\s*(d|h|m|s)", RegexOptions.IgnoreCase);
+            foreach (Match m in rx.Matches(raw))
+            {
+                double val;
+                if (!double.TryParse(m.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out val)) continue;
+                string unit = m.Groups[2].Value.ToLowerInvariant();
+                if (unit == "d") total += val * 86400.0;
+                else if (unit == "h") total += val * 3600.0;
+                else if (unit == "m") total += val * 60.0;
+                else if (unit == "s") total += val;
+            }
+            return total;
+        }
+
+        private static object[] FormatLayerPointTuple(double[] pt)
+        {
+            if (pt.Length >= 4)
+            {
+                return new object[]
+                {
+                    (int)Math.Round(pt[0]),
+                    Math.Round(pt[1], 2),
+                    Math.Round(pt[2], 1),
+                    Math.Round(pt[3], 2)
+                };
+            }
+            return new object[] { (int)Math.Round(pt[0]), Math.Round(pt[1], 2) };
+        }
+
         private static List<object> DownsampleLayerPoints(List<double[]> rawPts, int maxPts)
         {
             var outList = new List<object>();
@@ -1490,7 +1523,7 @@ namespace YourFilamentManager
             {
                 foreach (var pt in rawPts)
                 {
-                    outList.Add(new object[] { (int)Math.Round(pt[0]), Math.Round(pt[1], 2) });
+                    outList.Add(FormatLayerPointTuple(pt));
                 }
                 return outList;
             }
@@ -1501,7 +1534,7 @@ namespace YourFilamentManager
                 int idx = (int)Math.Round((double)i * lastIdx / (maxPts - 1));
                 if (idx == prevIdx) continue;
                 prevIdx = idx;
-                outList.Add(new object[] { (int)Math.Round(rawPts[idx][0]), Math.Round(rawPts[idx][1], 2) });
+                outList.Add(FormatLayerPointTuple(rawPts[idx]));
             }
             return outList;
         }
@@ -1730,7 +1763,17 @@ namespace YourFilamentManager
         {
             const int MaxTools = 4;
             bool relativeE = true;
+            bool relativeXYZ = false;
             double lastE = 0.0;
+            double curX = 0.0;
+            double curY = 0.0;
+            double curZ = 0.0;
+            double curF = 1800.0;
+            double cumSec = 0.0;
+            double modelTimeMetaSec = 0.0;
+            double estTimeMetaSec = 0.0;
+            long totalFileBytes = 1L;
+            long bytesRead = 0L;
             int curLayer = -1;
             int curT = 0;
             int layerCountMeta = 0;
@@ -1741,36 +1784,42 @@ namespace YourFilamentManager
             double[] densities = new double[0];
             double[] diameters = new double[0];
 
-            var snapshots = new List<double[]>(); // [layer, mm0, mm1, mm2, mm3]
+            var snapshots = new List<double[]>(); // [layer, mm0, mm1, mm2, mm3, cumSec, bytePct]
             Action recordSnap = () =>
             {
                 if (curLayer < 0) return;
+                double bytePct = Math.Min(100.0, Math.Max(0.0, ((double)bytesRead / totalFileBytes) * 100.0));
                 if (snapshots.Count > 0 && (int)snapshots[snapshots.Count - 1][0] == curLayer)
                 {
-                    snapshots[snapshots.Count - 1][1] = mmByT[0];
-                    snapshots[snapshots.Count - 1][2] = mmByT[1];
-                    snapshots[snapshots.Count - 1][3] = mmByT[2];
-                    snapshots[snapshots.Count - 1][4] = mmByT[3];
+                    double[] last = snapshots[snapshots.Count - 1];
+                    last[1] = mmByT[0];
+                    last[2] = mmByT[1];
+                    last[3] = mmByT[2];
+                    last[4] = mmByT[3];
+                    last[5] = cumSec;
+                    last[6] = bytePct;
                 }
                 else
                 {
-                    snapshots.Add(new double[] { curLayer, mmByT[0], mmByT[1], mmByT[2], mmByT[3] });
+                    snapshots.Add(new double[] { curLayer, mmByT[0], mmByT[1], mmByT[2], mmByT[3], cumSec, bytePct });
                 }
             };
 
             var rxLayer = new Regex(@"^;\s*LAYER:(\d+)", RegexOptions.IgnoreCase);
             var rxLayerNum = new Regex(@"^;\s*layer_num\s*=\s*(\d+)", RegexOptions.IgnoreCase);
             var rxLayerCount = new Regex(@"^;\s*LAYER_COUNT:(\d+)", RegexOptions.IgnoreCase);
-            var rxE = new Regex(@"(?:^|\s)E([+-]?\d+(?:\.\d+)?)", RegexOptions.IgnoreCase);
             var rxT = new Regex(@"(?:^|\s)T(\d+)", RegexOptions.IgnoreCase);
             var rxL = new Regex(@"(?:^|\s)L(\d+(?:\.\d+)?)", RegexOptions.IgnoreCase);
+            var wsSep = new char[] { ' ', '\t' };
 
             using (var fs = new FileStream(gcodePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
             using (var sr = new StreamReader(fs, Encoding.UTF8, true, 65536))
             {
+                totalFileBytes = Math.Max(1L, fs.Length);
                 string rawLine;
                 while ((rawLine = sr.ReadLine()) != null)
                 {
+                    bytesRead += Encoding.UTF8.GetByteCount(rawLine) + 1;
                     if (rawLine.Length == 0) continue;
                     char c0 = rawLine[0];
                     if (c0 == ';')
@@ -1804,6 +1853,15 @@ namespace YourFilamentManager
                                 continue;
                             }
                         }
+                        int mtIdx = rawLine.IndexOf("model printing time:", StringComparison.OrdinalIgnoreCase);
+                        if (mtIdx >= 0)
+                        {
+                            string sub = rawLine.Substring(mtIdx + "model printing time:".Length);
+                            int nextSemi = sub.IndexOf(';');
+                            if (nextSemi >= 0) sub = sub.Substring(0, nextSemi);
+                            double sec = ParseDurationStringSeconds(sub);
+                            if (sec > 0) modelTimeMetaSec = sec;
+                        }
                         int eqIdx = rawLine.IndexOf('=');
                         if (eqIdx > 0)
                         {
@@ -1830,6 +1888,11 @@ namespace YourFilamentManager
                             {
                                 diameters = ParseCsvDoubles(rawLine.Substring(eqIdx + 1));
                             }
+                            else if (rawLine.IndexOf("estimated printing time (normal mode)", StringComparison.OrdinalIgnoreCase) >= 0)
+                            {
+                                double sec = ParseDurationStringSeconds(rawLine.Substring(eqIdx + 1));
+                                if (sec > 0) estTimeMetaSec = sec;
+                            }
                         }
                         continue;
                     }
@@ -1843,33 +1906,99 @@ namespace YourFilamentManager
                     char lead = char.ToUpperInvariant(line[0]);
                     if (lead == 'G')
                     {
-                        if (line.Length >= 2 && (line[1] == '0' || line[1] == '1') && (line.Length == 2 || line[2] == ' ' || line[2] == '\t'))
+                        bool isMove = line.Length >= 2 && (line[1] == '0' || line[1] == '1' || line[1] == '2' || line[1] == '3') &&
+                            (line.Length == 2 || line[2] == ' ' || line[2] == '\t');
+                        if (isMove)
                         {
-                            if (line.IndexOf('E') >= 0 || line.IndexOf('e') >= 0)
+                            double dx = 0.0, dy = 0.0, dz = 0.0, deltaE = 0.0;
+                            bool hasE = false;
+                            string[] toks = line.Split(wsSep, StringSplitOptions.RemoveEmptyEntries);
+                            for (int i = 1; i < toks.Length; i++)
                             {
-                                var me = rxE.Match(line);
-                                if (me.Success)
+                                string tok = toks[i];
+                                if (tok.Length < 2) continue;
+                                char axis = char.ToUpperInvariant(tok[0]);
+                                if (axis != 'X' && axis != 'Y' && axis != 'Z' && axis != 'E' && axis != 'F') continue;
+                                double val;
+                                if (!double.TryParse(tok.Substring(1), NumberStyles.Float, CultureInfo.InvariantCulture, out val)) continue;
+                                if (axis == 'X')
                                 {
-                                    double eVal;
-                                    if (double.TryParse(me.Groups[1].Value, NumberStyles.Any, CultureInfo.InvariantCulture, out eVal))
-                                    {
-                                        double delta = relativeE ? eVal : (eVal - lastE);
-                                        if (!relativeE) lastE = eVal;
-                                        if (curLayer >= 0) mmByT[curT] += delta;
-                                    }
+                                    if (relativeXYZ) { dx = val; curX += val; }
+                                    else { dx = val - curX; curX = val; }
+                                }
+                                else if (axis == 'Y')
+                                {
+                                    if (relativeXYZ) { dy = val; curY += val; }
+                                    else { dy = val - curY; curY = val; }
+                                }
+                                else if (axis == 'Z')
+                                {
+                                    if (relativeXYZ) { dz = val; curZ += val; }
+                                    else { dz = val - curZ; curZ = val; }
+                                }
+                                else if (axis == 'E')
+                                {
+                                    hasE = true;
+                                    deltaE = relativeE ? val : (val - lastE);
+                                    if (!relativeE) lastE = val;
+                                }
+                                else if (axis == 'F' && val > 0)
+                                {
+                                    curF = val;
+                                }
+                            }
+                            if (curLayer >= 0)
+                            {
+                                if (hasE) mmByT[curT] += deltaE;
+                                if (curF > 0)
+                                {
+                                    double dist = Math.Sqrt(dx * dx + dy * dy + dz * dz);
+                                    if (dist > 0) cumSec += dist / (curF / 60.0);
+                                    else if (hasE && Math.Abs(deltaE) > 0) cumSec += Math.Abs(deltaE) / (curF / 60.0);
                                 }
                             }
                         }
+                        else if (line.Length >= 2 && line[1] == '4' && (line.Length == 2 || line[2] == ' ' || line[2] == '\t'))
+                        {
+                            if (curLayer >= 0)
+                            {
+                                string[] toks = line.Split(wsSep, StringSplitOptions.RemoveEmptyEntries);
+                                for (int i = 1; i < toks.Length; i++)
+                                {
+                                    string tok = toks[i];
+                                    if (tok.Length < 2) continue;
+                                    char axis = char.ToUpperInvariant(tok[0]);
+                                    if (axis != 'P' && axis != 'S') continue;
+                                    double val;
+                                    if (!double.TryParse(tok.Substring(1), NumberStyles.Float, CultureInfo.InvariantCulture, out val) || val <= 0) continue;
+                                    if (axis == 'P') cumSec += val / 1000.0;
+                                    else if (axis == 'S') cumSec += val;
+                                }
+                            }
+                        }
+                        else if (line.StartsWith("G90", StringComparison.OrdinalIgnoreCase))
+                        {
+                            relativeXYZ = false;
+                        }
+                        else if (line.StartsWith("G91", StringComparison.OrdinalIgnoreCase))
+                        {
+                            relativeXYZ = true;
+                        }
                         else if (line.StartsWith("G92", StringComparison.OrdinalIgnoreCase))
                         {
-                            var me = rxE.Match(line);
-                            if (me.Success)
+                            string[] toks = line.Split(wsSep, StringSplitOptions.RemoveEmptyEntries);
+                            for (int i = 1; i < toks.Length; i++)
                             {
-                                double eVal;
-                                if (double.TryParse(me.Groups[1].Value, NumberStyles.Any, CultureInfo.InvariantCulture, out eVal))
-                                {
-                                    lastE = eVal;
-                                }
+                                string tok = toks[i];
+                                if (tok.Length < 2) continue;
+                                char axis = char.ToUpperInvariant(tok[0]);
+                                if (axis != 'X' && axis != 'Y' && axis != 'Z' && axis != 'E') continue;
+                                double val;
+                                if (!double.TryParse(tok.Substring(1), NumberStyles.Float, CultureInfo.InvariantCulture, out val)) continue;
+                                if (axis == 'X') curX = val;
+                                else if (axis == 'Y') curY = val;
+                                else if (axis == 'Z') curZ = val;
+                                else if (axis == 'E') lastE = val;
                             }
                         }
                     }
@@ -1902,6 +2031,7 @@ namespace YourFilamentManager
                                         mmByT[curT] += (lVal - 67.0);
                                     }
                                 }
+                                cumSec += 60.0;
                             }
                         }
                     }
@@ -1956,6 +2086,10 @@ namespace YourFilamentManager
                 if (candidate >= 0.85 && candidate <= 1.15) modelScale = candidate;
             }
 
+            double targetModelSec = modelTimeMetaSec > 0 ? modelTimeMetaSec : (estTimeMetaSec > 150 ? estTimeMetaSec - 110.0 : estTimeMetaSec);
+            double rawTotalSec = snapshots.Count > 0 ? snapshots[snapshots.Count - 1][5] : 0.0;
+            double timeScale = (targetModelSec > 0 && rawTotalSec > 0) ? (targetModelSec / rawTotalSec) : 1.0;
+
             var totalRawPts = new List<double[]>();
             var activeTools = new List<int>();
             for (int t = 0; t < MaxTools; t++)
@@ -1981,7 +2115,7 @@ namespace YourFilamentManager
                         toolRawPts[t].Add(new double[] { s[0], g });
                     }
                 }
-                totalRawPts.Add(new double[] { s[0], Math.Min(slicerTotalGrams, sumG) });
+                totalRawPts.Add(new double[] { s[0], Math.Min(slicerTotalGrams, sumG), s[5] * timeScale, s[6] });
             }
 
             string rawName = !string.IsNullOrWhiteSpace(outNameHint) ? outNameHint.Trim() : Path.GetFileName(gcodePath);
@@ -1995,7 +2129,7 @@ namespace YourFilamentManager
                 { "fileKey", NormalizeLayerFileKey(baseName) },
                 { "totalLayers", totalLayers },
                 { "totalGrams", Math.Round(slicerTotalGrams, 2) },
-                { "points", DownsampleLayerPoints(totalRawPts, 120) },
+                { "points", DownsampleLayerPoints(totalRawPts, 250) },
                 { "createdAt", (long)(DateTime.UtcNow - new DateTime(1970, 1, 1)).TotalMilliseconds }
             };
             if (toolRawPts.Count >= 2)
@@ -2003,7 +2137,7 @@ namespace YourFilamentManager
                 var byT = new Dictionary<string, object>();
                 foreach (var kv in toolRawPts)
                 {
-                    byT[kv.Key.ToString(CultureInfo.InvariantCulture)] = DownsampleLayerPoints(kv.Value, 80);
+                    byT[kv.Key.ToString(CultureInfo.InvariantCulture)] = DownsampleLayerPoints(kv.Value, 120);
                 }
                 profile["byT"] = byT;
             }
