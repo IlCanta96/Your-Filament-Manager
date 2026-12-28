@@ -360,6 +360,7 @@ const state = {
   purgeSettings: { ...DEFAULT_PURGE_SETTINGS },
   lastObservedTrayState: null,
   lastPrinterBootAt: 0,
+  layerProfiles: [],
   fileRecoveryBaselineMs: 0,
   updatedAt: 0,
   ui: {
@@ -557,7 +558,14 @@ const I18N = {
     toastPurgeSettingsSaved: "Impostazioni spurghi salvate!",
     toastPurgeRecorded: "Spurgo di {grams} g registrato!",
     toastPurgeRemoved: "Spurgo rimosso e grammi riaccreditati.",
-    errInvalidPurgeGrams: "Inserisci un peso di spurgo maggiore di 0."
+    errInvalidPurgeGrams: "Inserisci un peso di spurgo maggiore di 0.",
+    labelStoppedLayer: "Layer di stop (per lettura esatta .gcode)",
+    btnSlicerPostProcess: "Attiva Script G-code",
+    btnSlicerPostProcessTitle: "Installa lo script di post-elaborazione G-code in Elegoo Slicer",
+    btnSlicerPostProcessActive: "Script G-code ({installed}/{total})",
+    toastPostProcessInstalled: "Script G-code attivato su {count} profili! Riavvia Elegoo Slicer.",
+    toastPostProcessFailed: "Impossibile attivare lo script G-code: {msg}",
+    toastGcodeLayerRead: "Letti {grams} g esatti fino al Layer {layer}!"
   },
   en: {
     brandSubtitle: "Canvas & Spools",
@@ -723,7 +731,14 @@ const I18N = {
     toastPurgeSettingsSaved: "Purge settings saved!",
     toastPurgeRecorded: "Logged {grams} g purge!",
     toastPurgeRemoved: "Purge removed and grams refunded.",
-    errInvalidPurgeGrams: "Enter a purge weight greater than 0."
+    errInvalidPurgeGrams: "Enter a purge weight greater than 0.",
+    labelStoppedLayer: "Stopped layer (for exact .gcode read)",
+    btnSlicerPostProcess: "Enable G-code Script",
+    btnSlicerPostProcessTitle: "Install G-code post-processing script into Elegoo Slicer",
+    btnSlicerPostProcessActive: "G-code Script ({installed}/{total})",
+    toastPostProcessInstalled: "G-code script enabled on {count} presets! Restart Elegoo Slicer.",
+    toastPostProcessFailed: "Failed to enable G-code script: {msg}",
+    toastGcodeLayerRead: "Read exact {grams} g up to Layer {layer}!"
   }
 };
 
@@ -1496,6 +1511,7 @@ function mergePrintStates(primaryData, secondaryData) {
     }
   }
   merged.lastPrinterBootAt = Math.max(Number(merged.lastPrinterBootAt || 0), Number(secondaryData.lastPrinterBootAt || 0));
+  merged.layerProfiles = mergeLayerProfiles(merged.layerProfiles, secondaryData.layerProfiles);
 
   if (Array.isArray(secondaryData.prints) && Array.isArray(merged.prints)) {
     for (const sp of secondaryData.prints) {
@@ -1573,6 +1589,7 @@ function applyLoadedDbData(data) {
     }
   }
   state.lastPrinterBootAt = Math.max(Number(state.lastPrinterBootAt || 0), Number(data.lastPrinterBootAt || 0));
+  state.layerProfiles = mergeLayerProfiles(state.layerProfiles, data.layerProfiles);
   if (Number(data.fileRecoveryBaselineMs || 0) > 0) {
     state.fileRecoveryBaselineMs = Number(state.fileRecoveryBaselineMs || 0) > 0
       ? Math.min(Number(state.fileRecoveryBaselineMs), Number(data.fileRecoveryBaselineMs))
@@ -1608,6 +1625,7 @@ function buildPersistentPayload(updatedAtMs = Date.now()) {
     purgeSettings: normalizePurgeSettings(state.purgeSettings),
     lastObservedTrayState: state.lastObservedTrayState || null,
     lastPrinterBootAt: Number(state.lastPrinterBootAt || 0),
+    layerProfiles: Array.isArray(state.layerProfiles) ? state.layerProfiles : [],
     fileRecoveryBaselineMs: state.fileRecoveryBaselineMs || 0,
     baseUpdatedAt: state.updatedAt || 0,
     updatedAt: updatedAtMs
@@ -2447,6 +2465,17 @@ async function syncSlicerUploadsIntoFileMetaCache() {
   if (!isLocalhost) return false;
   let changed = false;
   try {
+    const lpResp = await fetch("/api/slicer/layer-profiles", { cache: "no-store" });
+    if (lpResp.ok) {
+      const lpData = await lpResp.json();
+      if (Array.isArray(lpData?.profiles) && lpData.profiles.length > 0) {
+        const beforeJson = JSON.stringify(state.layerProfiles || []);
+        state.layerProfiles = mergeLayerProfiles(lpData.profiles, state.layerProfiles);
+        if (JSON.stringify(state.layerProfiles || []) !== beforeJson) changed = true;
+      }
+    }
+  } catch {}
+  try {
     const resp = await fetch("/api/slicer/uploads", { cache: "no-store" });
     if (!resp.ok) return false;
     const data = await resp.json();
@@ -3221,6 +3250,8 @@ async function recoverMissingPrintsFromSnapshots(sn, nowMs = Date.now()) {
     );
 
     const taskStatus = isComplete ? 1 : 3;
+    const stoppedLayer = !isComplete && g.currentLayer > 0 ? Math.round(g.currentLayer) : 0;
+    const knownTotalLayers = effectiveTotalLayer > 0 ? Math.round(effectiveTotalLayer) : 0;
     let progressPct = 100;
     if (!isComplete) {
       if (g.progress > 0 && g.progress < 100) {
@@ -3235,7 +3266,10 @@ async function recoverMissingPrintsFromSnapshots(sn, nowMs = Date.now()) {
       }
     }
 
-    const actualGrams = round2((totalFilamentUsedGrams * progressPct) / 100);
+    const layerMatch = taskStatus !== 1 && stoppedLayer > 0
+      ? lookupExactLayerGrams(g.baseFilename, stoppedLayer, knownTotalLayers, totalFilamentUsedGrams, fileMeta)
+      : null;
+    const actualGrams = layerMatch ? layerMatch.exactGrams : round2((totalFilamentUsedGrams * progressPct) / 100);
     const evHint = g.fileCreateTimeSec ? { file_create_time: g.fileCreateTimeSec } : null;
     const printEndTs = endMs || g.lastActiveMs || nowMs;
     const snapHint = {
@@ -3246,17 +3280,21 @@ async function recoverMissingPrintsFromSnapshots(sn, nowMs = Date.now()) {
       ...(g.prePrintTraySlot !== undefined ? { prePrintTraySlot: g.prePrintTraySlot } : {}),
       ...(g.initialTrayReloaded !== undefined ? { initialTrayReloaded: g.initialTrayReloaded } : {})
     };
-    const usageRes = buildSpoolUsagesForPrint(
-      actualGrams,
-      snapHint,
-      fileMeta,
-      g.baseFilename,
-      evHint,
-      progressPct
-    );
-    const baseFinalGrams = usageRes.exactSlicerBreakdown && usageRes.exactTotalGrams > 0
-      ? usageRes.exactTotalGrams
-      : actualGrams;
+    const usageRes = layerMatch?.spoolUsages
+      ? { spoolId: layerMatch.spoolUsages[0].spoolId, spoolUsages: layerMatch.spoolUsages, exactSlicerBreakdown: true, exactTotalGrams: layerMatch.exactGrams }
+      : buildSpoolUsagesForPrint(
+          actualGrams,
+          snapHint,
+          fileMeta,
+          g.baseFilename,
+          evHint,
+          progressPct
+        );
+    const baseFinalGrams = layerMatch
+      ? layerMatch.exactGrams
+      : (usageRes.exactSlicerBreakdown && usageRes.exactTotalGrams > 0
+          ? usageRes.exactTotalGrams
+          : actualGrams);
     const purgeInfo = resolveStartPurgeForNewPrint(usageRes, snapHint, fileMeta, printEndTs);
     const applied = applyStartPurgeToUsageResult(usageRes, baseFinalGrams, purgeInfo);
     const finalActualGrams = applied.finalActualGrams;
@@ -3278,6 +3316,9 @@ async function recoverMissingPrintsFromSnapshots(sn, nowMs = Date.now()) {
       ...(lastSlot ? { lastSlot } : {}),
       ...(applied.spoolUsages ? { spoolUsages: applied.spoolUsages } : {}),
       ...(usageRes.exactSlicerBreakdown ? { exactSlicerBreakdown: true } : {}),
+      ...(stoppedLayer > 0 ? { stoppedLayer } : {}),
+      ...(knownTotalLayers > 0 ? { totalLayers: knownTotalLayers } : {}),
+      ...(layerMatch ? { exactLayerGcode: true } : {}),
       ...(applied.startPurgeGrams !== 0 ? { startPurgeGrams: applied.startPurgeGrams, startPurgeSpoolId: applied.startPurgeSpoolId } : {}),
       totalEstimatedGrams: round2(totalFilamentUsedGrams),
       progressPct,
@@ -3689,11 +3730,20 @@ async function syncWithElegooCloud(showFeedback = false) {
         anyCloudStateChanged = true;
       }
 
-      const actualGrams = round2((totalFilamentUsedGrams * progressPct) / 100);
-      const usageRes = buildSpoolUsagesForPrint(actualGrams, snapshot, fileMeta, filename, ev, progressPct);
-      const finalActualGrams = usageRes.exactSlicerBreakdown && usageRes.exactTotalGrams > 0
-        ? usageRes.exactTotalGrams
-        : actualGrams;
+      const stoppedLayer = taskStatus !== 1 && snapshot && Number(snapshot.currentLayer || 0) > 0 ? Math.round(Number(snapshot.currentLayer)) : 0;
+      const knownTotalLayers = Math.round(Number(snapshot?.totalLayer || fileMeta?.layer || 0));
+      const layerMatch = taskStatus !== 1 && stoppedLayer > 0
+        ? lookupExactLayerGrams(baseFilename, stoppedLayer, knownTotalLayers, totalFilamentUsedGrams, fileMeta)
+        : null;
+      const actualGrams = layerMatch ? layerMatch.exactGrams : round2((totalFilamentUsedGrams * progressPct) / 100);
+      const usageRes = layerMatch?.spoolUsages
+        ? { spoolId: layerMatch.spoolUsages[0].spoolId, spoolUsages: layerMatch.spoolUsages, exactSlicerBreakdown: true, exactTotalGrams: layerMatch.exactGrams }
+        : buildSpoolUsagesForPrint(actualGrams, snapshot, fileMeta, filename, ev, progressPct);
+      const finalActualGrams = layerMatch
+        ? layerMatch.exactGrams
+        : (usageRes.exactSlicerBreakdown && usageRes.exactTotalGrams > 0
+            ? usageRes.exactTotalGrams
+            : actualGrams);
       const spoolId = usageRes.spoolId;
 
       const printTimestamp = endTimeSec > 0 ? endTimeSec * 1000 : Date.now();
@@ -3789,6 +3839,9 @@ async function syncWithElegooCloud(showFeedback = false) {
           ...(lastSlot ? { lastSlot } : {}),
           ...(applied.spoolUsages ? { spoolUsages: applied.spoolUsages } : {}),
           ...(usageRes.exactSlicerBreakdown ? { exactSlicerBreakdown: true } : {}),
+          ...(stoppedLayer > 0 ? { stoppedLayer } : {}),
+          ...(knownTotalLayers > 0 ? { totalLayers: knownTotalLayers } : {}),
+          ...(layerMatch ? { exactLayerGcode: true } : {}),
           ...(applied.startPurgeGrams !== 0 ? { startPurgeGrams: applied.startPurgeGrams, startPurgeSpoolId: applied.startPurgeSpoolId } : {}),
           totalEstimatedGrams: round2(totalFilamentUsedGrams),
           progressPct,
@@ -4300,6 +4353,10 @@ window.openEditPrintModal = function (printId = null) {
     document.getElementById("print-total-grams").value = p.totalEstimatedGrams || 0;
     document.getElementById("print-progress-pct").value = p.progressPct || 100;
     document.getElementById("print-actual-grams").value = p.actualGrams || 0;
+    const stopGroup = document.getElementById("print-stopped-layer-group");
+    const stopInp = document.getElementById("print-stopped-layer");
+    if (stopInp) stopInp.value = p.stoppedLayer > 0 ? p.stoppedLayer : "";
+    if (stopGroup) stopGroup.classList.toggle("hidden", Number(p.status) === 1);
     if (Array.isArray(p.spoolUsages) && p.spoolUsages.length > 1) {
       setPrintMultiMode(true, p.spoolUsages);
     } else {
@@ -4781,6 +4838,29 @@ function bindEvents() {
       document.getElementById("print-filename").value = file.name;
 
       try {
+        const statusVal = Number(document.getElementById("print-status")?.value || 1);
+        const stopLayerVal = Math.round(Number(document.getElementById("print-stopped-layer")?.value || 0));
+        if (statusVal !== 1 && stopLayerVal > 0 && file.size <= 150 * 1024 * 1024) {
+          const fullText = await file.text();
+          const profile = parseGcodeLayerProfileJs(fullText, file.name);
+          if (profile) {
+            state.layerProfiles = mergeLayerProfiles([profile], state.layerProfiles);
+            const match = lookupExactLayerGrams(file.name, stopLayerVal, profile.totalLayers, profile.totalGrams, null);
+            if (match && match.exactGrams > 0) {
+              totGramsInp.value = profile.totalGrams;
+              if (profile.totalLayers > 0) {
+                pctInp.value = Math.max(1, Math.min(99, Math.round((stopLayerVal / profile.totalLayers) * 100)));
+              }
+              actualGramsInp.value = match.exactGrams;
+              if (match.spoolUsages && match.spoolUsages.length >= 2) {
+                setPrintMultiMode(true, match.spoolUsages);
+              }
+              showToast(t("toastGcodeLayerRead", { grams: match.exactGrams, layer: stopLayerVal }), "success");
+              gcodeFileInput.value = "";
+              return;
+            }
+          }
+        }
         // Read first 120KB and last 120KB of the .gcode file where Orca/ElegooSlicer writes filament used [g]
         const headBlob = file.slice(0, 120000);
         const tailBlob = file.size > 120000 ? file.slice(file.size - 120000) : null;
@@ -5013,6 +5093,63 @@ function bindEvents() {
     });
   };
 
+  const refreshPostProcessBtn = async () => {
+    const btn = document.getElementById("btn-slicer-postprocess");
+    const lbl = document.getElementById("btn-slicer-postprocess-label");
+    if (!btn) return;
+    const isLocalhost = window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1";
+    if (!isLocalhost) {
+      btn.classList.add("hidden");
+      return;
+    }
+    try {
+      const resp = await fetch("/api/slicer/postprocess-status", { cache: "no-store" });
+      if (!resp.ok) {
+        btn.classList.add("hidden");
+        return;
+      }
+      const d = await resp.json();
+      if (!d || !d.ok) {
+        btn.classList.add("hidden");
+        return;
+      }
+      btn.classList.remove("hidden");
+      if (lbl) {
+        lbl.textContent = d.installedCount > 0
+          ? t("btnSlicerPostProcessActive", { installed: d.installedCount, total: d.totalCount })
+          : t("btnSlicerPostProcess");
+      }
+    } catch {
+      btn.classList.add("hidden");
+    }
+  };
+
+  const btnSlicerPostProcess = document.getElementById("btn-slicer-postprocess");
+  if (btnSlicerPostProcess) {
+    btnSlicerPostProcess.addEventListener("click", async () => {
+      try {
+        const resp = await fetch("/api/slicer/install-postprocess", { method: "POST" });
+        const d = await resp.json();
+        if (d && d.ok) {
+          showToast(t("toastPostProcessInstalled", { count: d.updatedCount || 0 }), "success");
+          await refreshPostProcessBtn();
+        } else {
+          showToast(t("toastPostProcessFailed", { msg: d?.error || "error" }), "error");
+        }
+      } catch (err) {
+        showToast(t("toastPostProcessFailed", { msg: err.message || err }), "error");
+      }
+    });
+  }
+
+  const printStatusSelect = document.getElementById("print-status");
+  if (printStatusSelect) {
+    printStatusSelect.addEventListener("change", () => {
+      const stopGroup = document.getElementById("print-stopped-layer-group");
+      if (stopGroup) stopGroup.classList.toggle("hidden", Number(printStatusSelect.value) === 1);
+    });
+  }
+
   const btnAppSettings = document.getElementById("btn-app-settings");
   if (btnAppSettings) {
     btnAppSettings.addEventListener("click", () => {
@@ -5023,6 +5160,7 @@ function bindEvents() {
       if (infoBox) infoBox.classList.add("hidden");
       updatePurgeLControls(ps.startPurgeL);
       syncPrecisionButtons();
+      refreshPostProcessBtn();
       document.getElementById("modal-settings").classList.remove("hidden");
     });
   }
@@ -5223,6 +5361,254 @@ function formatGrams(value, decimals = 0, opts = {}) {
 function formatInitialWeight(value, decimals = 0) {
   const num = round2(value);
   return Number.isInteger(num) ? String(Math.round(num)) : formatGrams(num, decimals);
+}
+
+function normalizeLayerProfile(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const filename = String(raw.filename || "").trim();
+  const baseName = filename ? filename.split("/").pop().split("\\").pop() : "";
+  const fileKey = String(raw.fileKey || normalizeFileKey(baseName)).trim().toLowerCase();
+  if (!fileKey || !Array.isArray(raw.points) || raw.points.length === 0) return null;
+  const points = raw.points
+    .filter(pt => Array.isArray(pt) && pt.length >= 2 && Number.isFinite(Number(pt[0])) && Number.isFinite(Number(pt[1])))
+    .map(pt => [Math.max(0, Math.round(Number(pt[0]))), Math.max(0, round2(Number(pt[1])))])
+    .sort((a, b) => a[0] - b[0]);
+  if (points.length === 0) return null;
+  const totalLayers = Math.max(1, Math.round(Number(raw.totalLayers || (points[points.length - 1][0] + 1))));
+  const totalGrams = Math.max(0, round2(Number(raw.totalGrams || points[points.length - 1][1])));
+  if (totalGrams <= 0) return null;
+  let byT;
+  if (raw.byT && typeof raw.byT === "object") {
+    const clean = {};
+    for (const [k, arr] of Object.entries(raw.byT)) {
+      if (!Array.isArray(arr) || arr.length === 0) continue;
+      const pts = arr
+        .filter(pt => Array.isArray(pt) && pt.length >= 2 && Number.isFinite(Number(pt[0])) && Number.isFinite(Number(pt[1])))
+        .map(pt => [Math.max(0, Math.round(Number(pt[0]))), Math.max(0, round2(Number(pt[1])))])
+        .sort((a, b) => a[0] - b[0]);
+      if (pts.length > 0) clean[String(k)] = pts;
+    }
+    if (Object.keys(clean).length >= 2) byT = clean;
+  }
+  return {
+    filename: baseName || fileKey,
+    fileKey,
+    totalLayers,
+    totalGrams,
+    points,
+    ...(byT ? { byT } : {}),
+    createdAt: Math.max(0, Number(raw.createdAt || Date.now()))
+  };
+}
+
+function mergeLayerProfiles(primaryList, secondaryList) {
+  const byKey = new Map();
+  const addAll = (list) => {
+    if (!Array.isArray(list)) return;
+    for (const raw of list) {
+      const p = normalizeLayerProfile(raw);
+      if (!p) continue;
+      const prev = byKey.get(p.fileKey);
+      if (!prev || p.createdAt >= prev.createdAt) {
+        byKey.set(p.fileKey, p);
+      }
+    }
+  };
+  addAll(secondaryList);
+  addAll(primaryList);
+  return Array.from(byKey.values())
+    .sort((a, b) => b.createdAt - a.createdAt)
+    .slice(0, 40);
+}
+
+function interpolateLayerPoints(points, targetLayer) {
+  if (!Array.isArray(points) || points.length === 0) return 0;
+  const layer = Math.max(0, Number(targetLayer || 0));
+  if (layer <= points[0][0]) return round2(points[0][1]);
+  const last = points[points.length - 1];
+  if (layer >= last[0]) return round2(last[1]);
+  for (let i = 1; i < points.length; i++) {
+    const p0 = points[i - 1];
+    const p1 = points[i];
+    if (layer <= p1[0]) {
+      const span = p1[0] - p0[0];
+      if (span <= 0) return round2(p1[1]);
+      const frac = (layer - p0[0]) / span;
+      return round2(p0[1] + (p1[1] - p0[1]) * frac);
+    }
+  }
+  return round2(last[1]);
+}
+
+function lookupExactLayerGrams(filename, stoppedLayer, totalLayers, totalEstimatedGrams, fileMeta) {
+  const stopL = Math.round(Number(stoppedLayer || 0));
+  if (stopL <= 0) return null;
+  const list = Array.isArray(state.layerProfiles) ? state.layerProfiles : [];
+  if (list.length === 0) return null;
+  const targetKey = normalizeFileKey(filename);
+  let profile = list.find(p => p && p.fileKey === targetKey) || null;
+  let matchedBy = "exact";
+  if (!profile && totalLayers > 0 && totalEstimatedGrams > 0) {
+    const tolG = Math.max(0.5, totalEstimatedGrams * 0.02);
+    profile = list.find(p =>
+      p &&
+      Math.abs(Number(p.totalLayers || 0) - Number(totalLayers)) <= 2 &&
+      Math.abs(Number(p.totalGrams || 0) - Number(totalEstimatedGrams)) <= tolG
+    ) || null;
+    matchedBy = "fuzzy";
+  }
+  if (!profile || !Array.isArray(profile.points) || profile.points.length === 0) return null;
+  const evalLayer = Math.max(0, Math.min(Number(profile.totalLayers || totalLayers || 1) - 1, stopL - 1));
+  const exactGrams = interpolateLayerPoints(profile.points, evalLayer);
+  if (!(exactGrams > 0)) return null;
+  let spoolUsages;
+  if (profile.byT && typeof profile.byT === "object") {
+    const bySpool = new Map();
+    let sumT = 0;
+    for (const [tKey, pts] of Object.entries(profile.byT)) {
+      const g = interpolateLayerPoints(pts, evalLayer);
+      if (g > 0.01) {
+        sumT += g;
+        const slotNum = Number(tKey) + 1;
+        const sp = state.spools.find(s => Number(s.slot) === slotNum) || state.spools[0];
+        if (sp) bySpool.set(sp.id, round2((bySpool.get(sp.id) || 0) + g));
+      }
+    }
+    if (bySpool.size >= 2 && sumT > 0) {
+      const usages = Array.from(bySpool.entries())
+        .map(([spoolId, grams]) => ({ spoolId, grams: round2((grams * exactGrams) / sumT) }))
+        .sort((a, b) => b.grams - a.grams);
+      const diff = round2(exactGrams - usages.reduce((a, u) => a + u.grams, 0));
+      if (diff !== 0 && usages[0]) usages[0].grams = Math.max(0, round2(usages[0].grams + diff));
+      spoolUsages = usages.filter(u => u.grams > 0);
+    }
+  }
+  return {
+    exactGrams,
+    ...(spoolUsages && spoolUsages.length >= 2 ? { spoolUsages } : {}),
+    totalLayers: Number(profile.totalLayers || totalLayers || 0),
+    matchedBy
+  };
+}
+
+function parseGcodeLayerProfileJs(fullText, filename) {
+  const lines = String(fullText || "").split(/\r?\n/);
+  const mmByT = [0, 0, 0, 0];
+  let relativeE = true;
+  let lastE = 0;
+  let curLayer = -1;
+  let curT = 0;
+  let layerCountMeta = 0;
+  let footerMm = [];
+  let footerGrams = [];
+  let totalGramsMeta = 0;
+  let densities = [];
+  let diameters = [];
+  const snapshots = [];
+  const recordSnap = () => {
+    if (curLayer < 0) return;
+    if (snapshots.length > 0 && snapshots[snapshots.length - 1][0] === curLayer) {
+      snapshots[snapshots.length - 1] = [curLayer, mmByT[0], mmByT[1], mmByT[2], mmByT[3]];
+    } else {
+      snapshots.push([curLayer, mmByT[0], mmByT[1], mmByT[2], mmByT[3]]);
+    }
+  };
+  const parseNums = (s) => String(s || "").split(/[;,\s]+/).map(v => parseFloat(v)).filter(v => Number.isFinite(v));
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i];
+    if (!raw) continue;
+    if (raw[0] === ";") {
+      const ml = raw.match(/^;\s*LAYER:(\d+)/i) || raw.match(/^;\s*layer_num\s*=\s*(\d+)/i);
+      if (ml) { recordSnap(); curLayer = parseInt(ml[1], 10); continue; }
+      const mc = raw.match(/^;\s*LAYER_COUNT:(\d+)/i);
+      if (mc) { layerCountMeta = Math.max(layerCountMeta, parseInt(mc[1], 10)); continue; }
+      const eq = raw.indexOf("=");
+      if (eq > 0) {
+        if (/filament used \[mm\]/i.test(raw)) footerMm = parseNums(raw.slice(eq + 1));
+        else if (/total filament used \[g\]/i.test(raw)) totalGramsMeta = parseNums(raw.slice(eq + 1)).filter(v => v > 0).reduce((a, b) => a + b, 0);
+        else if (/filament used \[g\]/i.test(raw)) footerGrams = parseNums(raw.slice(eq + 1));
+        else if (/filament_density/i.test(raw)) densities = parseNums(raw.slice(eq + 1));
+        else if (/filament_diameter/i.test(raw)) diameters = parseNums(raw.slice(eq + 1));
+      }
+      continue;
+    }
+    const semi = raw.indexOf(";");
+    const line = (semi >= 0 ? raw.slice(0, semi) : raw).trim();
+    if (!line) continue;
+    const ch = line[0].toUpperCase();
+    if (ch === "G") {
+      if ((line[1] === "0" || line[1] === "1") && (line.length === 2 || line[2] === " " || line[2] === "\t")) {
+        const me = line.match(/(?:^|\s)E([+-]?\d+(?:\.\d+)?)/i);
+        if (me) {
+          const ev = parseFloat(me[1]);
+          const delta = relativeE ? ev : ev - lastE;
+          if (!relativeE) lastE = ev;
+          if (curLayer >= 0) mmByT[curT] += delta;
+        }
+      } else if (/^G92\b/i.test(line)) {
+        const me = line.match(/(?:^|\s)E([+-]?\d+(?:\.\d+)?)/i);
+        if (me) lastE = parseFloat(me[1]);
+      }
+    } else if (ch === "M") {
+      if (/^M83\b/i.test(line)) relativeE = true;
+      else if (/^M82\b/i.test(line)) relativeE = false;
+      else if (/^M6211\b/i.test(line)) {
+        const mt = line.match(/(?:^|\s)T(\d+)/i);
+        if (mt) {
+          const ti = parseInt(mt[1], 10);
+          if (ti >= 0 && ti < 4) curT = ti;
+        }
+        if (curLayer >= 0) {
+          const ml = line.match(/(?:^|\s)L(\d+(?:\.\d+)?)/i);
+          if (ml) {
+            const lv = parseFloat(ml[1]);
+            if (lv > 67) mmByT[curT] += lv - 67;
+          }
+        }
+      }
+    } else if (ch === "T" && line.length <= 3) {
+      const ti = parseInt(line.slice(1), 10);
+      if (ti >= 0 && ti < 4) curT = ti;
+    }
+  }
+  recordSnap();
+  const gPerMm = [0, 1, 2, 3].map(t => {
+    if (footerGrams[t] > 0.01 && footerMm[t] > 1) return footerGrams[t] / footerMm[t];
+    const dens = densities[t] > 0.2 ? densities[t] : 1.24;
+    const diam = diameters[t] > 0.5 ? diameters[t] : 1.75;
+    return dens * Math.PI * (diam / 2) * (diam / 2) / 1000;
+  });
+  let slicerTotal = totalGramsMeta > 0 ? totalGramsMeta : footerGrams.filter(v => v > 0).reduce((a, b) => a + b, 0);
+  const trackedFinal = [0, 1, 2, 3].reduce((a, t) => a + Math.max(0, mmByT[t]) * gPerMm[t], 0);
+  if (slicerTotal <= 0) slicerTotal = trackedFinal;
+  if (snapshots.length === 0 || slicerTotal <= 0) return null;
+  const diff = slicerTotal - trackedFinal;
+  const startOverhead = diff > 0 && diff <= 3 ? diff : 0;
+  let scale = 1;
+  if (trackedFinal > 0.1 && Math.abs(diff) > 0.05) {
+    const c = Math.max(0.1, slicerTotal - startOverhead) / trackedFinal;
+    if (c >= 0.85 && c <= 1.15) scale = c;
+  }
+  const activeTools = [0, 1, 2, 3].filter(t => mmByT[t] * gPerMm[t] > 0.05);
+  const points = snapshots.map(s => {
+    let sum = startOverhead;
+    for (let t = 0; t < 4; t++) sum += Math.max(0, s[t + 1]) * gPerMm[t] * scale;
+    return [s[0], round2(Math.min(slicerTotal, sum))];
+  });
+  const byT = {};
+  if (activeTools.length >= 2) {
+    for (const t of activeTools) {
+      byT[String(t)] = snapshots.map(s => [s[0], round2(Math.max(0, s[t + 1]) * gPerMm[t] * scale)]);
+    }
+  }
+  return normalizeLayerProfile({
+    filename,
+    totalLayers: layerCountMeta > 0 ? layerCountMeta : snapshots[snapshots.length - 1][0] + 1,
+    totalGrams: round2(slicerTotal),
+    points,
+    ...(activeTools.length >= 2 ? { byT } : {}),
+    createdAt: Date.now()
+  });
 }
 
 function escapeHtml(str) {

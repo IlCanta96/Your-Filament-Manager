@@ -43,6 +43,8 @@ namespace YourFilamentManager
         private static string _dbFile;
         private static string _pairingFile;
         private static string _windowStateFile;
+        private static string _layerProfilesFile;
+        private static string _postProcessLogFile;
         private static volatile bool _running = true;
         private static TcpListener _listener;
 
@@ -139,7 +141,7 @@ namespace YourFilamentManager
         };
 
         [STAThread]
-        private static void Main()
+        private static void Main(string[] args)
         {
             ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
 
@@ -149,7 +151,15 @@ namespace YourFilamentManager
             _dbFile = Path.Combine(_dataDir, "filament_db.json");
             _pairingFile = Path.Combine(_dataDir, "slicer_pairing.json");
             _windowStateFile = Path.Combine(_dataDir, "window_state.json");
+            _layerProfilesFile = Path.Combine(_dataDir, "layer_profiles.json");
+            _postProcessLogFile = Path.Combine(_dataDir, "postprocess.log");
             Directory.CreateDirectory(_dataDir);
+
+            if (args != null && args.Length >= 2 && string.Equals(args[0], "--post-process", StringComparison.OrdinalIgnoreCase))
+            {
+                RunPostProcessGcode(args[1]);
+                return;
+            }
 
             string profileDir = Path.Combine(_dataDir, "desktop_app_profile");
             Directory.CreateDirectory(profileDir);
@@ -725,6 +735,24 @@ namespace YourFilamentManager
                     if (path == "/api/slicer/uploads" && method == "GET")
                     {
                         WriteJsonResponse(stream, 200, HandleSlicerUploads());
+                        return;
+                    }
+
+                    if (path == "/api/slicer/postprocess-status" && method == "GET")
+                    {
+                        WriteJsonResponse(stream, 200, HandleSlicerPostProcessStatus());
+                        return;
+                    }
+
+                    if (path == "/api/slicer/install-postprocess" && method == "POST")
+                    {
+                        WriteJsonResponse(stream, 200, HandleSlicerInstallPostProcess());
+                        return;
+                    }
+
+                    if (path == "/api/slicer/layer-profiles" && method == "GET")
+                    {
+                        WriteJsonResponse(stream, 200, HandleSlicerLayerProfiles());
                         return;
                     }
 
@@ -1423,6 +1451,636 @@ namespace YourFilamentManager
             catch (Exception ex)
             {
                 return ser.Serialize(new Dictionary<string, object> { { "ok", false }, { "error", ex.Message }, { "uploads", uploads } });
+            }
+        }
+
+        // ====================================================================
+        // ELEGOO SLICER POST-PROCESSING G-CODE LAYER PROFILER (NO DAEMON)
+        // ====================================================================
+        private static string NormalizeLayerFileKey(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return "";
+            string s = raw.Trim().Replace('\\', '/');
+            int slash = s.LastIndexOf('/');
+            if (slash >= 0) s = s.Substring(slash + 1);
+            return s.Trim().ToLowerInvariant();
+        }
+
+        private static double[] ParseCsvDoubles(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return new double[0];
+            string[] parts = raw.Split(new char[] { ',', ';', ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+            var list = new List<double>();
+            foreach (string p in parts)
+            {
+                double v;
+                if (double.TryParse(p.Trim(), NumberStyles.Any, CultureInfo.InvariantCulture, out v))
+                {
+                    list.Add(v);
+                }
+            }
+            return list.ToArray();
+        }
+
+        private static List<object> DownsampleLayerPoints(List<double[]> rawPts, int maxPts)
+        {
+            var outList = new List<object>();
+            if (rawPts == null || rawPts.Count == 0) return outList;
+            if (rawPts.Count <= maxPts)
+            {
+                foreach (var pt in rawPts)
+                {
+                    outList.Add(new object[] { (int)Math.Round(pt[0]), Math.Round(pt[1], 2) });
+                }
+                return outList;
+            }
+            int lastIdx = rawPts.Count - 1;
+            int prevIdx = -1;
+            for (int i = 0; i < maxPts; i++)
+            {
+                int idx = (int)Math.Round((double)i * lastIdx / (maxPts - 1));
+                if (idx == prevIdx) continue;
+                prevIdx = idx;
+                outList.Add(new object[] { (int)Math.Round(rawPts[idx][0]), Math.Round(rawPts[idx][1], 2) });
+            }
+            return outList;
+        }
+
+        private static void AppendPostProcessLog(string line)
+        {
+            try
+            {
+                string stamped = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + " " + line;
+                var lines = new List<string>();
+                if (File.Exists(_postProcessLogFile))
+                {
+                    lines.AddRange(File.ReadAllLines(_postProcessLogFile, Encoding.UTF8));
+                }
+                lines.Add(stamped);
+                if (lines.Count > 40)
+                {
+                    lines = lines.GetRange(lines.Count - 40, 40);
+                }
+                File.WriteAllLines(_postProcessLogFile, lines.ToArray(), new UTF8Encoding(false));
+            }
+            catch
+            {
+            }
+        }
+
+        private static List<Dictionary<string, object>> LoadLocalLayerProfiles()
+        {
+            var list = new List<Dictionary<string, object>>();
+            try
+            {
+                if (!File.Exists(_layerProfilesFile)) return list;
+                var ser = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
+                string raw = File.ReadAllText(_layerProfilesFile, Encoding.UTF8);
+                var parsed = ser.DeserializeObject(raw) as IEnumerable;
+                if (parsed == null) return list;
+                foreach (object item in parsed)
+                {
+                    var d = item as Dictionary<string, object>;
+                    if (d != null) list.Add(d);
+                }
+            }
+            catch
+            {
+            }
+            return list;
+        }
+
+        private static void SaveLocalLayerProfile(Dictionary<string, object> profile)
+        {
+            lock (DbLock)
+            {
+                var list = LoadLocalLayerProfiles();
+                string fk = GetStr(profile, "fileKey");
+                list.RemoveAll(p => string.Equals(GetStr(p, "fileKey"), fk, StringComparison.OrdinalIgnoreCase));
+                list.Insert(0, profile);
+                list.Sort((a, b) => GetInt64(b, "createdAt").CompareTo(GetInt64(a, "createdAt")));
+                if (list.Count > 50) list = list.GetRange(0, 50);
+                var ser = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
+                string json = ser.Serialize(list);
+                string tmp = _layerProfilesFile + ".tmp";
+                File.WriteAllText(tmp, json, new UTF8Encoding(false));
+                if (File.Exists(_layerProfilesFile)) File.Delete(_layerProfilesFile);
+                File.Move(tmp, _layerProfilesFile);
+            }
+        }
+
+        private static string GetExeFullPath()
+        {
+            try
+            {
+                return Assembly.GetExecutingAssembly().Location;
+            }
+            catch
+            {
+                return Path.Combine(_baseDir, "Your_Filament_Manager.exe");
+            }
+        }
+
+        private static string GetElegooProcessDir()
+        {
+            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ElegooSlicer", "user", "default", "process");
+        }
+
+        private static bool HasPostProcessEntry(Dictionary<string, object> preset, string exePath)
+        {
+            if (preset == null || !preset.ContainsKey("post_process") || preset["post_process"] == null) return false;
+            var arr = preset["post_process"] as IEnumerable;
+            if (arr == null || arr is string)
+            {
+                string s = Convert.ToString(preset["post_process"], CultureInfo.InvariantCulture) ?? "";
+                return s.IndexOf("Your_Filament_Manager.exe", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                       s.IndexOf("--post-process", StringComparison.OrdinalIgnoreCase) >= 0;
+            }
+            foreach (object it in arr)
+            {
+                string s = Convert.ToString(it, CultureInfo.InvariantCulture) ?? "";
+                if (s.IndexOf("Your_Filament_Manager.exe", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                    s.IndexOf("--post-process", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static string HandleSlicerPostProcessStatus()
+        {
+            var ser = new JavaScriptSerializer();
+            string exePath = GetExeFullPath();
+            string procDir = GetElegooProcessDir();
+            int total = 0;
+            int installed = 0;
+            try
+            {
+                if (Directory.Exists(procDir))
+                {
+                    foreach (string fp in Directory.GetFiles(procDir, "*.json"))
+                    {
+                        total++;
+                        try
+                        {
+                            string raw = File.ReadAllText(fp, Encoding.UTF8);
+                            var obj = ser.Deserialize<Dictionary<string, object>>(raw);
+                            if (HasPostProcessEntry(obj, exePath)) installed++;
+                        }
+                        catch
+                        {
+                        }
+                    }
+                }
+            }
+            catch
+            {
+            }
+            int profileCount = LoadLocalLayerProfiles().Count;
+            return ser.Serialize(new Dictionary<string, object>
+            {
+                { "ok", true },
+                { "installedCount", installed },
+                { "totalCount", total },
+                { "exePath", exePath },
+                { "profileCount", profileCount }
+            });
+        }
+
+        private static string HandleSlicerInstallPostProcess()
+        {
+            var ser = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
+            string exePath = GetExeFullPath();
+            string cmdEntry = "\"" + exePath + "\" --post-process";
+            string procDir = GetElegooProcessDir();
+            if (!Directory.Exists(procDir))
+            {
+                return ser.Serialize(new Dictionary<string, object>
+                {
+                    { "ok", false },
+                    { "error", "Cartella profili processo Elegoo Slicer non trovata." }
+                });
+            }
+
+            string backupDir = Path.Combine(_dataDir, "slicer_process_backups");
+            Directory.CreateDirectory(backupDir);
+            int total = 0;
+            int updated = 0;
+            foreach (string fp in Directory.GetFiles(procDir, "*.json"))
+            {
+                total++;
+                try
+                {
+                    string backupPath = Path.Combine(backupDir, Path.GetFileName(fp) + ".bak");
+                    if (!File.Exists(backupPath))
+                    {
+                        File.Copy(fp, backupPath, false);
+                    }
+                    string raw = File.ReadAllText(fp, Encoding.UTF8);
+                    var obj = ser.Deserialize<Dictionary<string, object>>(raw);
+                    if (obj == null) continue;
+
+                    var nextScripts = new List<string>();
+                    if (obj.ContainsKey("post_process") && obj["post_process"] != null)
+                    {
+                        var arr = obj["post_process"] as IEnumerable;
+                        if (arr != null && !(arr is string))
+                        {
+                            foreach (object it in arr)
+                            {
+                                string s = (Convert.ToString(it, CultureInfo.InvariantCulture) ?? "").Trim();
+                                if (string.IsNullOrEmpty(s)) continue;
+                                if (s.IndexOf("Your_Filament_Manager.exe", StringComparison.OrdinalIgnoreCase) >= 0) continue;
+                                nextScripts.Add(s);
+                            }
+                        }
+                    }
+                    nextScripts.Add(cmdEntry);
+                    obj["post_process"] = nextScripts;
+
+                    string outJson = ser.Serialize(obj);
+                    File.WriteAllText(fp, outJson, new UTF8Encoding(false));
+                    updated++;
+                }
+                catch
+                {
+                }
+            }
+            return ser.Serialize(new Dictionary<string, object>
+            {
+                { "ok", updated > 0 || total == 0 },
+                { "updatedCount", updated },
+                { "totalCount", total },
+                { "exePath", exePath }
+            });
+        }
+
+        private static string HandleSlicerLayerProfiles()
+        {
+            var ser = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
+            return ser.Serialize(new Dictionary<string, object>
+            {
+                { "ok", true },
+                { "profiles", LoadLocalLayerProfiles() }
+            });
+        }
+
+        private static Dictionary<string, object> ParseGcodeLayerProfile(string gcodePath, string outNameHint)
+        {
+            const int MaxTools = 4;
+            bool relativeE = true;
+            double lastE = 0.0;
+            int curLayer = -1;
+            int curT = 0;
+            int layerCountMeta = 0;
+            double[] mmByT = new double[MaxTools];
+            double[] footerMm = new double[0];
+            double[] footerGrams = new double[0];
+            double totalGramsMeta = 0.0;
+            double[] densities = new double[0];
+            double[] diameters = new double[0];
+
+            var snapshots = new List<double[]>(); // [layer, mm0, mm1, mm2, mm3]
+            Action recordSnap = () =>
+            {
+                if (curLayer < 0) return;
+                if (snapshots.Count > 0 && (int)snapshots[snapshots.Count - 1][0] == curLayer)
+                {
+                    snapshots[snapshots.Count - 1][1] = mmByT[0];
+                    snapshots[snapshots.Count - 1][2] = mmByT[1];
+                    snapshots[snapshots.Count - 1][3] = mmByT[2];
+                    snapshots[snapshots.Count - 1][4] = mmByT[3];
+                }
+                else
+                {
+                    snapshots.Add(new double[] { curLayer, mmByT[0], mmByT[1], mmByT[2], mmByT[3] });
+                }
+            };
+
+            var rxLayer = new Regex(@"^;\s*LAYER:(\d+)", RegexOptions.IgnoreCase);
+            var rxLayerNum = new Regex(@"^;\s*layer_num\s*=\s*(\d+)", RegexOptions.IgnoreCase);
+            var rxLayerCount = new Regex(@"^;\s*LAYER_COUNT:(\d+)", RegexOptions.IgnoreCase);
+            var rxE = new Regex(@"(?:^|\s)E([+-]?\d+(?:\.\d+)?)", RegexOptions.IgnoreCase);
+            var rxT = new Regex(@"(?:^|\s)T(\d+)", RegexOptions.IgnoreCase);
+            var rxL = new Regex(@"(?:^|\s)L(\d+(?:\.\d+)?)", RegexOptions.IgnoreCase);
+
+            using (var fs = new FileStream(gcodePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            using (var sr = new StreamReader(fs, Encoding.UTF8, true, 65536))
+            {
+                string rawLine;
+                while ((rawLine = sr.ReadLine()) != null)
+                {
+                    if (rawLine.Length == 0) continue;
+                    char c0 = rawLine[0];
+                    if (c0 == ';')
+                    {
+                        if (rawLine.IndexOf("LAYER", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            var ml = rxLayer.Match(rawLine);
+                            if (ml.Success)
+                            {
+                                recordSnap();
+                                int n;
+                                if (int.TryParse(ml.Groups[1].Value, out n)) curLayer = n;
+                                continue;
+                            }
+                            var mc = rxLayerCount.Match(rawLine);
+                            if (mc.Success)
+                            {
+                                int n;
+                                if (int.TryParse(mc.Groups[1].Value, out n) && n > layerCountMeta) layerCountMeta = n;
+                                continue;
+                            }
+                        }
+                        if (rawLine.IndexOf("layer_num", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            var mln = rxLayerNum.Match(rawLine);
+                            if (mln.Success)
+                            {
+                                recordSnap();
+                                int n;
+                                if (int.TryParse(mln.Groups[1].Value, out n)) curLayer = n;
+                                continue;
+                            }
+                        }
+                        int eqIdx = rawLine.IndexOf('=');
+                        if (eqIdx > 0)
+                        {
+                            if (rawLine.IndexOf("filament used [mm]", StringComparison.OrdinalIgnoreCase) >= 0)
+                            {
+                                footerMm = ParseCsvDoubles(rawLine.Substring(eqIdx + 1));
+                            }
+                            else if (rawLine.IndexOf("total filament used [g]", StringComparison.OrdinalIgnoreCase) >= 0)
+                            {
+                                var vals = ParseCsvDoubles(rawLine.Substring(eqIdx + 1));
+                                double sum = 0.0;
+                                foreach (double v in vals) if (v > 0) sum += v;
+                                if (sum > 0) totalGramsMeta = sum;
+                            }
+                            else if (rawLine.IndexOf("filament used [g]", StringComparison.OrdinalIgnoreCase) >= 0)
+                            {
+                                footerGrams = ParseCsvDoubles(rawLine.Substring(eqIdx + 1));
+                            }
+                            else if (rawLine.IndexOf("filament_density", StringComparison.OrdinalIgnoreCase) >= 0)
+                            {
+                                densities = ParseCsvDoubles(rawLine.Substring(eqIdx + 1));
+                            }
+                            else if (rawLine.IndexOf("filament_diameter", StringComparison.OrdinalIgnoreCase) >= 0)
+                            {
+                                diameters = ParseCsvDoubles(rawLine.Substring(eqIdx + 1));
+                            }
+                        }
+                        continue;
+                    }
+
+                    string line = rawLine;
+                    int semi = line.IndexOf(';');
+                    if (semi >= 0) line = line.Substring(0, semi);
+                    line = line.Trim();
+                    if (line.Length == 0) continue;
+
+                    char lead = char.ToUpperInvariant(line[0]);
+                    if (lead == 'G')
+                    {
+                        if (line.Length >= 2 && (line[1] == '0' || line[1] == '1') && (line.Length == 2 || line[2] == ' ' || line[2] == '\t'))
+                        {
+                            if (line.IndexOf('E') >= 0 || line.IndexOf('e') >= 0)
+                            {
+                                var me = rxE.Match(line);
+                                if (me.Success)
+                                {
+                                    double eVal;
+                                    if (double.TryParse(me.Groups[1].Value, NumberStyles.Any, CultureInfo.InvariantCulture, out eVal))
+                                    {
+                                        double delta = relativeE ? eVal : (eVal - lastE);
+                                        if (!relativeE) lastE = eVal;
+                                        if (curLayer >= 0) mmByT[curT] += delta;
+                                    }
+                                }
+                            }
+                        }
+                        else if (line.StartsWith("G92", StringComparison.OrdinalIgnoreCase))
+                        {
+                            var me = rxE.Match(line);
+                            if (me.Success)
+                            {
+                                double eVal;
+                                if (double.TryParse(me.Groups[1].Value, NumberStyles.Any, CultureInfo.InvariantCulture, out eVal))
+                                {
+                                    lastE = eVal;
+                                }
+                            }
+                        }
+                    }
+                    else if (lead == 'M')
+                    {
+                        if (line.StartsWith("M83", StringComparison.OrdinalIgnoreCase))
+                        {
+                            relativeE = true;
+                        }
+                        else if (line.StartsWith("M82", StringComparison.OrdinalIgnoreCase))
+                        {
+                            relativeE = false;
+                        }
+                        else if (line.StartsWith("M6211", StringComparison.OrdinalIgnoreCase))
+                        {
+                            var mt = rxT.Match(line);
+                            if (mt.Success)
+                            {
+                                int tIdx;
+                                if (int.TryParse(mt.Groups[1].Value, out tIdx) && tIdx >= 0 && tIdx < MaxTools) curT = tIdx;
+                            }
+                            if (curLayer >= 0)
+                            {
+                                var ml = rxL.Match(line);
+                                if (ml.Success)
+                                {
+                                    double lVal;
+                                    if (double.TryParse(ml.Groups[1].Value, NumberStyles.Any, CultureInfo.InvariantCulture, out lVal) && lVal > 67.0)
+                                    {
+                                        mmByT[curT] += (lVal - 67.0);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    else if (lead == 'T' && line.Length <= 3)
+                    {
+                        int tIdx;
+                        if (int.TryParse(line.Substring(1).Trim(), out tIdx) && tIdx >= 0 && tIdx < MaxTools)
+                        {
+                            curT = tIdx;
+                        }
+                    }
+                }
+            }
+            recordSnap();
+
+            double[] gPerMm = new double[MaxTools];
+            for (int t = 0; t < MaxTools; t++)
+            {
+                if (t < footerGrams.Length && t < footerMm.Length && footerGrams[t] > 0.01 && footerMm[t] > 1.0)
+                {
+                    gPerMm[t] = footerGrams[t] / footerMm[t];
+                }
+                else
+                {
+                    double dens = (t < densities.Length && densities[t] > 0.2) ? densities[t] : 1.24;
+                    double diam = (t < diameters.Length && diameters[t] > 0.5) ? diameters[t] : 1.75;
+                    double radius = diam * 0.5;
+                    gPerMm[t] = dens * Math.PI * radius * radius / 1000.0;
+                }
+            }
+
+            double slicerTotalGrams = totalGramsMeta;
+            if (slicerTotalGrams <= 0.0 && footerGrams.Length > 0)
+            {
+                foreach (double g in footerGrams) if (g > 0) slicerTotalGrams += g;
+            }
+            double trackedFinalGrams = 0.0;
+            for (int t = 0; t < MaxTools; t++)
+            {
+                if (mmByT[t] > 0) trackedFinalGrams += mmByT[t] * gPerMm[t];
+            }
+            if (slicerTotalGrams <= 0.0) slicerTotalGrams = trackedFinalGrams;
+            if (snapshots.Count == 0 || slicerTotalGrams <= 0.0) return null;
+
+            double diff = slicerTotalGrams - trackedFinalGrams;
+            double startOverhead = (diff > 0 && diff <= 3.0) ? diff : 0.0;
+            double modelScale = 1.0;
+            if (trackedFinalGrams > 0.1 && Math.Abs(diff) > 0.05)
+            {
+                double targetTracked = Math.Max(0.1, slicerTotalGrams - startOverhead);
+                double candidate = targetTracked / trackedFinalGrams;
+                if (candidate >= 0.85 && candidate <= 1.15) modelScale = candidate;
+            }
+
+            var totalRawPts = new List<double[]>();
+            var activeTools = new List<int>();
+            for (int t = 0; t < MaxTools; t++)
+            {
+                if (mmByT[t] * gPerMm[t] > 0.05) activeTools.Add(t);
+            }
+
+            var toolRawPts = new Dictionary<int, List<double[]>>();
+            if (activeTools.Count >= 2)
+            {
+                foreach (int t in activeTools) toolRawPts[t] = new List<double[]>();
+            }
+
+            foreach (var s in snapshots)
+            {
+                double sumG = startOverhead;
+                for (int t = 0; t < MaxTools; t++)
+                {
+                    double g = Math.Max(0.0, s[t + 1]) * gPerMm[t] * modelScale;
+                    sumG += g;
+                    if (toolRawPts.ContainsKey(t))
+                    {
+                        toolRawPts[t].Add(new double[] { s[0], g });
+                    }
+                }
+                totalRawPts.Add(new double[] { s[0], Math.Min(slicerTotalGrams, sumG) });
+            }
+
+            string rawName = !string.IsNullOrWhiteSpace(outNameHint) ? outNameHint.Trim() : Path.GetFileName(gcodePath);
+            string baseName = Path.GetFileName(rawName);
+            if (!baseName.EndsWith(".gcode", StringComparison.OrdinalIgnoreCase)) baseName += ".gcode";
+
+            int totalLayers = layerCountMeta > 0 ? layerCountMeta : ((int)snapshots[snapshots.Count - 1][0] + 1);
+            var profile = new Dictionary<string, object>
+            {
+                { "filename", baseName },
+                { "fileKey", NormalizeLayerFileKey(baseName) },
+                { "totalLayers", totalLayers },
+                { "totalGrams", Math.Round(slicerTotalGrams, 2) },
+                { "points", DownsampleLayerPoints(totalRawPts, 120) },
+                { "createdAt", (long)(DateTime.UtcNow - new DateTime(1970, 1, 1)).TotalMilliseconds }
+            };
+            if (toolRawPts.Count >= 2)
+            {
+                var byT = new Dictionary<string, object>();
+                foreach (var kv in toolRawPts)
+                {
+                    byT[kv.Key.ToString(CultureInfo.InvariantCulture)] = DownsampleLayerPoints(kv.Value, 80);
+                }
+                profile["byT"] = byT;
+            }
+            return profile;
+        }
+
+        private static void UploadLayerProfileToCloud(Dictionary<string, object> profile)
+        {
+            try
+            {
+                if (!File.Exists(_dbFile)) return;
+                var ser = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
+                var db = ser.Deserialize<Dictionary<string, object>>(File.ReadAllText(_dbFile, Encoding.UTF8));
+                if (db == null) return;
+                string accountKey = GetStr(db, "accountKey").Trim();
+                var auth = db.ContainsKey("auth") ? (db["auth"] as Dictionary<string, object>) : null;
+                if (auth == null) return;
+                string token = GetStr(auth, "token").Trim();
+                string cloudUrl = GetStr(auth, "cloudUrl").Trim().TrimEnd('/');
+                if (string.IsNullOrEmpty(cloudUrl)) cloudUrl = "https://your-filament-manager.ilcanta96.workers.dev";
+                if (string.IsNullOrEmpty(accountKey) || string.IsNullOrEmpty(token)) return;
+
+                string url = cloudUrl + "/api/layer-profile?account=" + Uri.EscapeDataString(accountKey);
+                byte[] bodyBytes = Encoding.UTF8.GetBytes(ser.Serialize(profile));
+                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+                req.Method = "POST";
+                req.ContentType = "application/json; charset=utf-8";
+                req.Timeout = 4000;
+                req.ReadWriteTimeout = 4000;
+                req.Headers.Add("X-Elegoo-Token", token);
+                using (var s = req.GetRequestStream())
+                {
+                    s.Write(bodyBytes, 0, bodyBytes.Length);
+                }
+                using (var resp = (HttpWebResponse)req.GetResponse())
+                {
+                    resp.Close();
+                }
+            }
+            catch (Exception ex)
+            {
+                AppendPostProcessLog("cloud-upload-skip: " + ex.Message);
+            }
+        }
+
+        private static void RunPostProcessGcode(string gcodePath)
+        {
+            var sw = Stopwatch.StartNew();
+            try
+            {
+                if (string.IsNullOrWhiteSpace(gcodePath) || !File.Exists(gcodePath))
+                {
+                    AppendPostProcessLog("missing-file: " + (gcodePath ?? ""));
+                    return;
+                }
+                string outName = Environment.GetEnvironmentVariable("SLIC3R_PP_OUTPUT_NAME");
+                var profile = ParseGcodeLayerProfile(gcodePath, outName);
+                if (profile == null)
+                {
+                    AppendPostProcessLog("empty-profile: " + Path.GetFileName(gcodePath));
+                    return;
+                }
+                SaveLocalLayerProfile(profile);
+                UploadLayerProfileToCloud(profile);
+                sw.Stop();
+                AppendPostProcessLog(string.Format(
+                    CultureInfo.InvariantCulture,
+                    "ok {0} layers={1} grams={2} ms={3}",
+                    GetStr(profile, "filename"),
+                    GetInt(profile, "totalLayers"),
+                    profile["totalGrams"],
+                    sw.ElapsedMilliseconds
+                ));
+            }
+            catch (Exception ex)
+            {
+                AppendPostProcessLog("error: " + ex.Message);
             }
         }
 

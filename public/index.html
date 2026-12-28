@@ -387,6 +387,10 @@
               <input type="number" id="print-progress-pct" min="1" max="100" step="1" value="100" required />
             </div>
           </div>
+          <div class="form-group hidden" id="print-stopped-layer-group">
+            <label for="print-stopped-layer" data-i18n="labelStoppedLayer">Layer di stop (per lettura esatta .gcode)</label>
+            <input type="number" id="print-stopped-layer" min="1" max="20000" step="1" placeholder="es. 49" />
+          </div>
           <div class="form-group" style="margin-bottom:0">
             <label for="print-actual-grams" data-i18n="labelActualGrams">Grammi Effettivamente Consumati (g)</label>
             <input type="number" id="print-actual-grams" min="0" max="10000" step="0.01" value="50" required />
@@ -504,6 +508,9 @@
             </button>
             <button type="button" id="btn-slicer-resync" class="btn btn-glass btn-sm hidden" title="Ricollega Elegoo Slicer" data-i18n-title="btnSlicerResyncTitle">
               🔄 <span data-i18n="btnSlicerResync">Ricollega Slicer</span>
+            </button>
+            <button type="button" id="btn-slicer-postprocess" class="btn btn-glass btn-sm hidden" title="Installa script G-code in Elegoo Slicer" data-i18n-title="btnSlicerPostProcessTitle">
+              📜 <span id="btn-slicer-postprocess-label" data-i18n="btnSlicerPostProcess">Attiva Script G-code</span>
             </button>
             <button type="button" id="btn-logout" class="btn btn-glass btn-danger-hover btn-sm" title="Esci" data-i18n-title="btnLogout">
               🚪 <span data-i18n="btnLogout">Esci</span>
