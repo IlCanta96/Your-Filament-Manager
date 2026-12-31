@@ -2577,7 +2577,7 @@ async function syncSlicerUploadsIntoFileMetaCache() {
     }
 
     for (const p of state.prints || []) {
-      if (!p || p.entryType === "purge" || p.userEditedPrint || p.exactSlicerBreakdown || p.spoolManuallyEdited) continue;
+      if (!p || p.entryType === "purge" || p.userEditedPrint || p.exactLayerGcode || p.exactSlicerBreakdown || p.spoolManuallyEdited) continue;
       const pKey = normalizeFileKey(p.filename);
       const candidates = uploadsByKey.get(pKey);
       if (!candidates || candidates.length === 0) continue;
@@ -3042,6 +3042,39 @@ function reconcileExistingPrintsAndSpools() {
     }
   }
 
+  // Self-heal single-color stopped prints where syncSlicerUploadsIntoFileMetaCache overwrote exactLayerGcode with linear progressPct%
+  for (const p of state.prints || []) {
+    if (
+      !p || p.entryType === "purge" || p.userEditedPrint || p.spoolManuallyEdited ||
+      !p.exactLayerGcode || !p.exactSlicerBreakdown || Array.isArray(p.spoolUsages) ||
+      Number(p.status) === 1 || !(Number(p.stoppedLayer || 0) > 0) || !(Number(p.totalEstimatedGrams || 0) > 0)
+    ) continue;
+    const purgeG = round2(Number(p.startPurgeGrams || 0));
+    const naiveTotal = round2(round2((Number(p.totalEstimatedGrams) * Number(p.progressPct || 0)) / 100) + purgeG);
+    if (Math.abs(Number(p.actualGrams || 0) - naiveTotal) > 0.15) continue;
+    const lm = lookupExactLayerGrams(p.filename, Number(p.stoppedLayer), Number(p.totalLayers || 0), Number(p.totalEstimatedGrams), null);
+    if (!lm || !(lm.exactGrams > 0)) continue;
+    let baseExact = lm.exactGrams;
+    if (typeof p.stoppedLayerFrac === "number" && p.stoppedLayerFrac >= 0 && p.stoppedLayerFrac < 1) {
+      const prevLm = Number(p.stoppedLayer) > 1
+        ? lookupExactLayerGrams(p.filename, Number(p.stoppedLayer) - 1, Number(p.totalLayers || 0), Number(p.totalEstimatedGrams), null)
+        : null;
+      const prevG = prevLm ? prevLm.exactGrams : 0;
+      baseExact = round2(prevG + (lm.exactGrams - prevG) * p.stoppedLayerFrac);
+    }
+    const expectedTotal = Math.max(0.1, round2(baseExact + purgeG));
+    if (Math.abs(Number(p.actualGrams || 0) - expectedTotal) >= 0.25) {
+      const oldUsages = p.gramsDeducted ? getPrintSpoolUsages(p) : [];
+      p.actualGrams = expectedTotal;
+      delete p.exactSlicerBreakdown;
+      if (p.gramsDeducted) {
+        adjustSpoolsForPrintUsages(state.spools, oldUsages, +1);
+        adjustSpoolsForPrintUsages(state.spools, getPrintSpoolUsages(p), -1);
+      }
+      changed = true;
+    }
+  }
+
   return changed;
 }
 
@@ -3359,6 +3392,23 @@ async function recoverMissingPrintsFromSnapshots(sn, nowMs = Date.now()) {
           evHint,
           progressPct
         );
+    if (layerMatch && !layerMatch.spoolUsages && usageRes) {
+      if (Array.isArray(usageRes.spoolUsages) && usageRes.spoolUsages.length > 1) {
+        const uSum = usageRes.spoolUsages.reduce((a, u) => a + Number(u.grams || 0), 0);
+        if (uSum > 0) {
+          usageRes.spoolUsages = usageRes.spoolUsages.map(u => ({
+            spoolId: u.spoolId,
+            grams: round2((Number(u.grams || 0) * layerMatch.exactGrams) / uSum)
+          }));
+          const diff = round2(layerMatch.exactGrams - usageRes.spoolUsages.reduce((a, u) => a + u.grams, 0));
+          if (diff !== 0 && usageRes.spoolUsages[0]) {
+            usageRes.spoolUsages[0].grams = Math.max(0, round2(usageRes.spoolUsages[0].grams + diff));
+          }
+          usageRes.exactTotalGrams = layerMatch.exactGrams;
+        }
+      }
+      usageRes.exactSlicerBreakdown = false;
+    }
     const baseFinalGrams = layerMatch
       ? layerMatch.exactGrams
       : (usageRes.exactSlicerBreakdown && usageRes.exactTotalGrams > 0
@@ -3820,6 +3870,23 @@ async function syncWithElegooCloud(showFeedback = false) {
       const usageRes = layerMatch?.spoolUsages
         ? { spoolId: layerMatch.spoolUsages[0].spoolId, spoolUsages: layerMatch.spoolUsages, exactSlicerBreakdown: true, exactTotalGrams: layerMatch.exactGrams }
         : buildSpoolUsagesForPrint(actualGrams, snapshot, fileMeta, filename, ev, progressPct);
+      if (layerMatch && !layerMatch.spoolUsages && usageRes) {
+        if (Array.isArray(usageRes.spoolUsages) && usageRes.spoolUsages.length > 1) {
+          const uSum = usageRes.spoolUsages.reduce((a, u) => a + Number(u.grams || 0), 0);
+          if (uSum > 0) {
+            usageRes.spoolUsages = usageRes.spoolUsages.map(u => ({
+              spoolId: u.spoolId,
+              grams: round2((Number(u.grams || 0) * layerMatch.exactGrams) / uSum)
+            }));
+            const diff = round2(layerMatch.exactGrams - usageRes.spoolUsages.reduce((a, u) => a + u.grams, 0));
+            if (diff !== 0 && usageRes.spoolUsages[0]) {
+              usageRes.spoolUsages[0].grams = Math.max(0, round2(usageRes.spoolUsages[0].grams + diff));
+            }
+            usageRes.exactTotalGrams = layerMatch.exactGrams;
+          }
+        }
+        usageRes.exactSlicerBreakdown = false;
+      }
       const finalActualGrams = layerMatch
         ? layerMatch.exactGrams
         : (usageRes.exactSlicerBreakdown && usageRes.exactTotalGrams > 0
